@@ -955,10 +955,7 @@ async fn fetch_deployment_registry_credentials(
     // previously-minted token may be near or past expiry; the provider re-mints
     // lazily before its freshness threshold. See #352.
     let token = token_with_retry(provider).await?;
-    let response = http_client
-        .get(&url)
-        .bearer_auth(&token)
-        .send_with_auth_hint(backend_url)
+    let response = get_with_retry(http_client, backend_url, &url, &token)
         .await
         .context("Failed to fetch registry credentials")?;
 
@@ -983,6 +980,80 @@ async fn fetch_deployment_registry_credentials(
     Ok(resp.credentials)
 }
 
+/// Retry an authenticated, read-only deployment API request. Never use this
+/// helper for deployment creation or other mutations: the server may have
+/// processed a request whose response was lost.
+async fn get_with_retry(
+    http_client: &Client,
+    backend_url: &str,
+    url: &str,
+    token: &str,
+) -> reqwest::Result<reqwest::Response> {
+    const MAX_RETRIES: u32 = 3;
+    const MAX_DELAY: Duration = Duration::from_secs(30);
+
+    for retry in 0..=MAX_RETRIES {
+        let result = http_client
+            .get(url)
+            .bearer_auth(token)
+            .send_with_auth_hint(backend_url)
+            .await;
+
+        let retry_after = match &result {
+            Ok(response) if matches!(response.status().as_u16(), 429 | 502 | 503 | 504) => response
+                .headers()
+                .get(reqwest::header::RETRY_AFTER)
+                .and_then(|value| value.to_str().ok())
+                .and_then(parse_retry_after),
+            Err(error)
+                if !error.is_builder()
+                    && !error.is_redirect()
+                    && (error.is_timeout() || error.is_connect() || error.is_request()) =>
+            {
+                None
+            }
+            _ => return result,
+        };
+
+        // Don't retry earlier than the server requested, or wait indefinitely.
+        if retry == MAX_RETRIES || retry_after.is_some_and(|delay| delay > MAX_DELAY) {
+            return result;
+        }
+
+        let backoff = Duration::from_millis(250 * (1u64 << retry));
+        let jitter = Duration::from_millis(rand::random_range(0..=250));
+        let delay = (backoff + jitter).max(retry_after.unwrap_or_default());
+        let status = result
+            .as_ref()
+            .ok()
+            .map(|response| response.status().as_u16());
+        let error = result.as_ref().err();
+        warn!(
+            retry = retry + 1,
+            max_retries = MAX_RETRIES,
+            ?status,
+            ?error,
+            ?delay,
+            "Retrying read-only deployment API request"
+        );
+        drop(result);
+        tokio::time::sleep(delay).await;
+    }
+    unreachable!("the final attempt always returns")
+}
+
+fn parse_retry_after(value: &str) -> Option<Duration> {
+    if let Ok(seconds) = value.parse::<u64>() {
+        return Some(Duration::from_secs(seconds));
+    }
+    let date = chrono::DateTime::parse_from_rfc2822(value).ok()?;
+    Some(
+        (date.with_timezone(&chrono::Utc) - chrono::Utc::now())
+            .to_std()
+            .unwrap_or_default(),
+    )
+}
+
 /// Fetch the build-platform hint from the backend's capabilities endpoint.
 ///
 /// Returns `Some(Advertised(..))` when the endpoint pins an architecture,
@@ -995,10 +1066,7 @@ async fn fetch_backend_platform_hint(
 ) -> Result<Option<BackendPlatformHint>> {
     let url = format!("{}/api/v1/platform/capabilities", backend_url);
 
-    let response = http_client
-        .get(&url)
-        .bearer_auth(token)
-        .send_with_auth_hint(backend_url)
+    let response = get_with_retry(http_client, backend_url, &url, token)
         .await
         .context("Failed to fetch platform capabilities")?;
 
@@ -2911,6 +2979,84 @@ mod tests {
         atomic::{AtomicUsize, Ordering},
         Arc,
     };
+
+    #[tokio::test]
+    async fn platform_capabilities_recovers_from_connection_closed_before_response() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let backend = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            for attempt in 0..2 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = Vec::new();
+                while !request.ends_with(b"\r\n\r\n") {
+                    request.push(socket.read_u8().await.unwrap());
+                }
+                assert!(request.starts_with(b"GET /api/v1/platform/capabilities "));
+                if attempt == 1 {
+                    let body = r#"{"runtime_arch":"arm64"}"#;
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    socket.write_all(response.as_bytes()).await.unwrap();
+                }
+                // On the first attempt, close after reading the request without
+                // sending response headers, reproducing the transient failure.
+                socket.shutdown().await.unwrap();
+            }
+        });
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(5))
+            .build()
+            .unwrap();
+        let hint = super::fetch_backend_platform_hint(&client, &backend, "test-token")
+            .await
+            .unwrap();
+        assert!(
+            matches!(hint, Some(crate::build::BackendPlatformHint::Advertised(arch)) if arch == "linux/arm64")
+        );
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn read_only_request_retries_transient_status_but_not_auth_or_not_found() {
+        use axum::http::StatusCode;
+        for (statuses, expected_attempts) in [
+            (vec![503, 429, 200], 3),
+            (vec![401, 200], 1),
+            (vec![403, 200], 1),
+            (vec![404, 200], 1),
+            (vec![503, 503, 503, 503, 200], 4),
+        ] {
+            let attempts = Arc::new(AtomicUsize::new(0));
+            let counter = attempts.clone();
+            let expected_status = statuses[expected_attempts - 1];
+            let app = axum::Router::new().fallback(move || {
+                let statuses = statuses.clone();
+                let counter = counter.clone();
+                async move {
+                    let index = counter.fetch_add(1, Ordering::SeqCst);
+                    (
+                        StatusCode::from_u16(statuses[index]).unwrap(),
+                        [(reqwest::header::RETRY_AFTER, "0")],
+                    )
+                }
+            });
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let backend = format!("http://{}", listener.local_addr().unwrap());
+            let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            let response =
+                super::get_with_retry(&reqwest::Client::new(), &backend, &backend, "test-token")
+                    .await
+                    .unwrap();
+            assert_eq!(attempts.load(Ordering::SeqCst), expected_attempts);
+            assert_eq!(response.status().as_u16(), expected_status);
+            server.abort();
+        }
+    }
 
     struct RetryThenSucceedTokenSource {
         attempts: AtomicUsize,
