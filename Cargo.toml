@@ -258,6 +258,8 @@ serde_yaml = { version = "0.9", optional = true }
 tokio-tungstenite = { version = "0.30", features = ["rustls-tls-native-roots"], optional = true }
 
 [dev-dependencies]
+# pkcs5: tests decrypt encrypted PKCS#8 keys (`from_pkcs8_encrypted_pem`).
+rsa = { workspace = true, features = ["pkcs5"] }
 tempfile = "3.0"
 
 # The profile that 'dist' will build with

@@ -1,9 +1,9 @@
 [advisories]
 ignore = [
-    # Marvin-attack timing side channels in RSA decryption. Rise uses RSA for
-    # JWT signing/verification and key generation, and the remaining transitive
-    # uses are either signature-oriented or build-time only. There is no stable
-    # fixed release of the rsa crate yet.
+    # Marvin-attack timing side channels in RSA decryption, fixed in rsa 0.10.
+    # Rise's own key handling is on rsa 0.10; jsonwebtoken 11.1 (`rust_crypto`)
+    # still pulls rsa 0.9 for JWT signing/verification, which is signature-
+    # oriented, not decryption. Drop once jsonwebtoken moves to rsa >=0.10.
     "RUSTSEC-2023-0071",
     # Timing variability in crypto-bigint 0.5, which aws-sigv4 pulls in only for
     # SigV4a (ECDSA P-256) signing, enabled by aws-sdk-sts's default features.
