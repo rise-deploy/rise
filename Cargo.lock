@@ -4524,7 +4524,6 @@ dependencies = [
  "rise-runtime-sync",
  "rpassword",
  "rsa",
- "rustls",
  "schemars",
  "serde",
  "serde_ignored",

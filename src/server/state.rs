@@ -1373,9 +1373,7 @@ impl AppState {
             }) = &settings.deployment_controller
             {
                 // Install default CryptoProvider for rustls (required for kube-rs HTTPS connections)
-                rustls::crypto::ring::default_provider()
-                    .install_default()
-                    .ok();
+                rise_backend_kubernetes::install_crypto_provider();
 
                 // Create kube client for webhook and deployment backend
                 let kube_config = if let Some(path) = kubeconfig {

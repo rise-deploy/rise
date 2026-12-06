@@ -32,6 +32,10 @@ pub use webhook::WebhookContext;
 ///
 /// Idempotent: a second call is a no-op rather than an error, so a process that
 /// already installed one (or constructs two clients) is fine.
+///
+/// rustls deprecates its `ring` provider because it lacks post-quantum key
+/// exchange. Rise stays on `ring` to avoid the `aws-lc-rs` C/CMake toolchain.
+#[allow(deprecated)]
 pub fn install_crypto_provider() {
     let _ = rustls::crypto::ring::default_provider().install_default();
 }

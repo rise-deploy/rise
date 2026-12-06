@@ -131,7 +131,6 @@ backend = [
     # Kubernetes (former "k8s" feature)
     "dep:kube",
     "dep:k8s-openapi",
-    "dep:rustls",
     # Docker runtime (Traefik routing)
     "dep:bollard",
     "dep:tar",
@@ -240,7 +239,6 @@ kube = { version = "4", features = ["client", "derive"], optional = true }
 # is Rise's minimum supported Kubernetes version. Raise it with k8s-openapi, and
 # with it `kubeVersion` in helm/rise/Chart.yaml and the Kubernetes backend docs.
 k8s-openapi = { version = "0.28", features = ["v1_32", "schemars"], optional = true }
-rustls = { version = "0.23", features = ["ring"], optional = true }
 
 # Docker runtime feature dependency (Traefik routing)
 bollard = { version = "0.21", optional = true }
