@@ -749,9 +749,9 @@ pub(super) mod tests {
         static KEYS: OnceLock<(EncodingKey, DecodingKey)> = OnceLock::new();
         KEYS.get_or_init(|| {
             use rsa::pkcs8::{EncodePrivateKey, EncodePublicKey};
-            let private = rsa::RsaPrivateKey::new(&mut rsa::rand_core::OsRng, 2048)
-                .expect("generate issuer key");
-            let public = rsa::RsaPublicKey::from(&private);
+            let private =
+                rsa::PrivateKey::new(&mut rand::rng(), 2048).expect("generate issuer key");
+            let public = rsa::PublicKey::from(&private);
             let private_pem = private
                 .to_pkcs8_pem(rsa::pkcs8::LineEnding::LF)
                 .expect("encode private key");
