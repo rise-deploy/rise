@@ -10,4 +10,25 @@ ignore = [
     # Rise signs AWS requests with SigV4 (HMAC) only. Even the latest aws-sigv4
     # still depends on crypto-bigint 0.5; drop this once it moves to >=0.7.6.
     "RUSTSEC-2026-0387",
+    # C SQLite CVE in libsqlite3-sys 0.30. It is in Cargo.lock only as an
+    # optional dependency of sqlx-macros-core (via sqlx-sqlite); Rise enables
+    # no sqlx SQLite feature, so `cargo tree --workspace --all-features
+    # --target all -i libsqlite3-sys` prints nothing and it is never built.
+    # sqlx 0.9 pins 0.30; drop this once it allows >=0.39 (rise-deploy/rise#626).
+    "RUSTSEC-2026-0459",
+    # AVX-512 arithmetic issue in curve25519-dalek 4.1.3. The affected
+    # backend in this release requires nightly Rust; Rise builds with stable.
+    # jsonwebtoken 11.1 still requires ed25519-dalek 2.x, which requires
+    # curve25519-dalek 4.x. Remove once that chain permits >=5.1.0.
+    "RUSTSEC-2026-0620",
+    # Unmaintained crates without a patched release. Revisit when a supported
+    # replacement or upstream dependency migration is available.
+    # chrono is used throughout Rise and by SQLx and other dependencies.
+    "RUSTSEC-2026-0543",
+    # jwt is pulled in by oci-distribution.
+    "RUSTSEC-2016-0007",
+    # pin-utils is pulled in by AWS Smithy dependencies.
+    "RUSTSEC-2026-0441",
+    # unsafe-libyaml is pulled in by serde_yaml.
+    "RUSTSEC-2024-0449",
 ]

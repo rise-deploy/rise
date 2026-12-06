@@ -17,15 +17,15 @@ annotations:
   artifacthub.io/license: BUSL-1.1
 dependencies:
   - name: metacontroller-helm
-    version: "4.17.6"
+    version: "4.17.12"
     repository: "oci://ghcr.io/metacontroller"
     alias: metacontroller-operator
     condition: metacontroller.install
   - name: loki
-    version: "7.3.0"
+    version: "7.7.0"
     repository: "https://grafana.github.io/helm-charts"
     condition: logs.loki.enabled
   - name: alloy
-    version: "1.14.3"
+    version: "1.16.0"
     repository: "https://grafana.github.io/helm-charts"
     condition: logs.alloy.enabled

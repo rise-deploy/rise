@@ -7,8 +7,8 @@
 # dependency build` alone. This file pins the exact bytes.
 #
 # Format: <sha256>  <filename>  (compatible with `shasum -a 256 -c`).
-# Regenerate by running: cd helm/rise/charts && shasum -a 256 *.tgz > ../charts.sha256
-# (then re-add the leading comment block).
-6f14c2c05f3c1b038c61df8ea4a27c7bcb9f1681ece276394a321c3fe4bb08ba  alloy-1.14.3.tgz
-04a339f712d770a1f599f05fc0a5a3cde18e43914e49ae6a49f7171be86bcc09  loki-7.3.0.tgz
-01d7fbbb2b70d64680a1191f77b34840e0c955e7b6950c367497a1e6a40619db  metacontroller-helm-4.17.6.tgz
+# Regenerate with `mise helm:deps` (or scripts/update-chart-digests.sh alone);
+# Renovate runs the script on subchart bumps.
+efb95c875245af3c73a93b50331dfcece7cd573d5f788d934748a741c9c1747a  alloy-1.16.0.tgz
+174c803546f65879a5b4dac60d2780621fd69bc790c1e66de936046e43ccbc43  loki-7.7.0.tgz
+57b5319375eac53ce3adcbc168dbffb846785019d1b3913c3994618c6bad5690  metacontroller-helm-4.17.12.tgz

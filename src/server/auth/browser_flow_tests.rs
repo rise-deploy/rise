@@ -59,9 +59,39 @@ impl Browser {
     }
 }
 
-struct Backend;
+/// The stub deployment backend. It counts the hooks that act on the runtime,
+/// so a test can assert that a refused request never asked the backend to do
+/// anything.
+#[derive(Default)]
+pub(crate) struct Backend {
+    pub(crate) runtime_actions: AtomicUsize,
+}
 #[async_trait::async_trait]
 impl rise_backend_core::DeploymentBackend for Backend {
+    async fn cleanup_environment(
+        &self,
+        _: &crate::db::models::Project,
+        _: &str,
+    ) -> anyhow::Result<()> {
+        self.runtime_actions.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+
+    async fn project_changed(&self, _: &crate::db::models::Project) -> anyhow::Result<()> {
+        self.runtime_actions.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+
+    async fn project_created(&self, _: &crate::db::models::Project) -> anyhow::Result<()> {
+        self.runtime_actions.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+
+    async fn project_deleting(&self, _: &crate::db::models::Project) -> anyhow::Result<()> {
+        self.runtime_actions.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+
     async fn get_project_urls(
         &self,
         project: &crate::db::models::Project,
@@ -80,6 +110,7 @@ impl rise_backend_core::DeploymentBackend for Backend {
 pub(crate) struct Fixture {
     pub(crate) state: AppState,
     exchanges: Arc<AtomicUsize>,
+    pub(crate) backend: Arc<Backend>,
     idp_server: tokio::task::JoinHandle<()>,
 }
 impl Drop for Fixture {
@@ -147,8 +178,9 @@ pub(crate) async fn fixture(pool: PgPool) -> Fixture {
     let encryption_provider: Arc<dyn crate::server::encryption::EncryptionProvider> = Arc::new(
         crate::server::encryption::providers::local::LocalEncryptionProvider::new(KEY).unwrap(),
     );
+    let backend = Arc::new(Backend::default());
     let deployment_backend: Arc<dyn crate::server::deployment::controller::DeploymentBackend> =
-        Arc::new(Backend);
+        backend.clone();
     // The relay uses oauthrelay's in-process store and sealer.
     let oauth_relay = Arc::new(
         crate::server::extensions::providers::oauth::relay::OAuthRelay::new(
@@ -327,6 +359,7 @@ pub(crate) async fn fixture(pool: PgPool) -> Fixture {
     Fixture {
         state,
         exchanges,
+        backend,
         idp_server,
     }
 }
