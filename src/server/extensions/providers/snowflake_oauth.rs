@@ -1629,7 +1629,6 @@ fn oauth_spec_with_synced_scopes(
 mod tests {
     use super::{oauth_spec_with_synced_scopes, prepare_snowflake_private_key};
     use openssl::{pkey::PKey, rsa::Rsa, symm::Cipher};
-    use rsa::{pkcs8::DecodePrivateKey, traits::PublicKeyParts, RsaPrivateKey};
     use serde_json::json;
 
     fn assert_unencrypted_key_is_prepared(pem: Vec<u8>) {
@@ -1638,10 +1637,11 @@ mod tests {
             prepare_snowflake_private_key(String::from_utf8(pem).unwrap(), None).unwrap();
 
         assert!(encrypted.contains("BEGIN ENCRYPTED PRIVATE KEY"));
-        let prepared = RsaPrivateKey::from_pkcs8_encrypted_pem(&encrypted, &password).unwrap();
-        let original = original.rsa().unwrap();
-        assert_eq!(original.n().to_vec(), prepared.n().to_bytes_be());
-        assert_eq!(original.e().to_vec(), prepared.e().to_bytes_be());
+        let prepared =
+            PKey::private_key_from_pem_passphrase(encrypted.as_bytes(), &password).unwrap();
+        let (original, prepared) = (original.rsa().unwrap(), prepared.rsa().unwrap());
+        assert_eq!(original.n().to_vec(), prepared.n().to_vec());
+        assert_eq!(original.e().to_vec(), prepared.e().to_vec());
     }
 
     #[test]
