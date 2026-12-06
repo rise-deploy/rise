@@ -1373,7 +1373,7 @@ impl AppState {
             }) = &settings.deployment_controller
             {
                 // Install default CryptoProvider for rustls (required for kube-rs HTTPS connections)
-                rustls::crypto::ring::default_provider()
+                rustls::crypto::aws_lc_rs::default_provider()
                     .install_default()
                     .ok();
 

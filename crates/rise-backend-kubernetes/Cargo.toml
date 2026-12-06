@@ -26,7 +26,7 @@ rise-backend-auth = { path = "../rise-backend-auth" }
 rise-backend-core = { path = "../rise-backend-core" }
 rise-deployment-spec = { workspace = true }
 rise-runtime-sync = { path = "../rise-runtime-sync" }
-rustls = { version = "0.23", features = ["ring"] }
+rustls = "0.23"
 schemars = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
