@@ -11,4 +11,4 @@
 # Renovate runs the script on subchart bumps.
 efb95c875245af3c73a93b50331dfcece7cd573d5f788d934748a741c9c1747a  alloy-1.16.0.tgz
 174c803546f65879a5b4dac60d2780621fd69bc790c1e66de936046e43ccbc43  loki-7.7.0.tgz
-57b5319375eac53ce3adcbc168dbffb846785019d1b3913c3994618c6bad5690  metacontroller-helm-4.17.12.tgz
+7bb2aa13df9519106e01e280f7eee706f3417a782578b8c26b36dcd118fc1de2  metacontroller-helm-4.20.0.tgz
