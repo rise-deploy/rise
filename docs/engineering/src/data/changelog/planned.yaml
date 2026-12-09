@@ -1,13 +1,13 @@
 version: planned
 introduction: |-
-  Not yet merged. Each item is tracked by a [rollout-gate issue](https://github.com/rise-deploy/rise/issues?q=is%3Aissue+is%3Aopen+label%3Arollout-gate) and moves to Unreleased when its implementation lands.
+  Not yet merged. Each item moves to Unreleased when its implementation lands.
 groups:
   - id: 0-25-0
     title: 0.25.0
   - id: not-yet-scheduled
     title: Not yet scheduled
 changes:
-  - id: planned-001
+  - id: raw-external-tokens-refused-by-default
     title: Breaking — raw external tokens are refused by default.
     group: 0-25-0
     action: |-
@@ -27,7 +27,7 @@ changes:
       present raw tokens, and move their CI to pre-exchange (see
       [Authentication & Tokens](/operator-docs/authentication/#access-hs256--token-exchange)).
       Tracked in [#374](https://github.com/rise-deploy/rise/issues/374).
-  - id: planned-002
+  - id: organization-linkage-mandatory
     title: Breaking — organization linkage becomes mandatory.
     group: not-yet-scheduled
     impact: breaking
@@ -38,7 +38,7 @@ changes:
       them, so no action is expected; the release that tightens them will say if
       that changes.
       Tracked in [#372](https://github.com/rise-deploy/rise/issues/372).
-  - id: planned-003
+  - id: controller-organization-opt-in
     title: Action required (for controller authors) — organization opt-in for controllers.
     group: not-yet-scheduled
     impact: action-required
@@ -47,7 +47,7 @@ changes:
       organization's own API group will need an explicit, operator-granted
       enablement step per organization. The design is still open. Tracked in
       [#437](https://github.com/rise-deploy/rise/issues/437).
-  - id: planned-004
+  - id: resource-api-list-pagination-selectors
     title: Resource API — list pagination and label/field selectors.
     group: not-yet-scheduled
     type: feature
@@ -56,7 +56,7 @@ changes:
       `list_versions` return every row today; pagination and selectors land before
       high-cardinality kinds move onto the resource store. Additive. Tracked in
       [#368](https://github.com/rise-deploy/rise/issues/368).
-  - id: planned-005
+  - id: resource-api-watch
     title: Resource API — watch / change feed.
     group: not-yet-scheduled
     type: feature
@@ -64,7 +64,7 @@ changes:
       Lets controllers reconcile without
       polling `list`. Additive. Tracked in
       [#369](https://github.com/rise-deploy/rise/issues/369).
-  - id: planned-006
+  - id: resource-api-secret-fields
     title: Resource API — secret fields.
     group: not-yet-scheduled
     type: feature
@@ -72,7 +72,7 @@ changes:
       Write-once, never-read-back values in the
       resource store. Additive. Tracked in
       [#370](https://github.com/rise-deploy/rise/issues/370).
-  - id: planned-007
+  - id: docker-create-then-swap-recreate
     title: Docker — no outage when a single-replica container is recreated.
     group: not-yet-scheduled
     backends: [ docker ]
