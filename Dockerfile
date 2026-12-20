@@ -206,7 +206,7 @@ ARG TARGETARCH
 
 RUN /root/.local/bin/mise use -g pack@${PACK_VERSION} && \
     /root/.local/bin/mise use -g docker-cli@${DOCKER_CLI_VERSION} && \
-    /root/.local/bin/mise use -g ubi:railwayapp/railpack@${RAILPACK_VERSION} && \
+    /root/.local/bin/mise use -g github:railwayapp/railpack@${RAILPACK_VERSION} && \
     /root/.local/bin/mise install
 
 # Install Docker buildx plugin manually (pinned).

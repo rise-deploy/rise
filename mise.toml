@@ -191,7 +191,8 @@ helm repo add rise-grafana https://grafana.github.io/helm-charts \
   --repository-cache "$helm_repo_state/cache"
 helm dependency build helm/rise \
   --repository-config "$helm_repo_state/repositories.yaml" \
-  --repository-cache "$helm_repo_state/cache"scripts/update-chart-digests.sh
+  --repository-cache "$helm_repo_state/cache"
+scripts/update-chart-digests.sh
 """
 
 [tasks."config:schema:generate"]

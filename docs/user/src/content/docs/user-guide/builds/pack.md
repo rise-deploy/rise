@@ -11,7 +11,7 @@ See [Building Images](../builds) for the backend comparison and general options 
 Install the `pack` CLI:
 
 ```bash
-mise use -g ubi:buildpacks/pack
+mise use -g github:buildpacks/pack
 ```
 
 ## Basic Usage
