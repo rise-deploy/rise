@@ -12,8 +12,8 @@ This guide walks you through everything you need to deploy your first applicatio
 
 **Optional build tools** (only needed if you use the corresponding build backend):
 
-- **pack CLI** — for Cloud Native Buildpacks builds. [Install docs](https://buildpacks.io/docs/for-platform-operators/how-to/integrate-ci/pack/). With mise: `mise use -g ubi:buildpacks/pack`
-- **railpack CLI** — for Railway Railpacks builds. With mise: `mise use -g ubi:railwayapp/railpack`
+- **pack CLI** — for Cloud Native Buildpacks builds. [Install docs](https://buildpacks.io/docs/for-platform-operators/how-to/integrate-ci/pack/). With mise: `mise use -g pack`
+- **railpack CLI** — for Railway Railpacks builds. With mise: `mise use -g github:railwayapp/railpack`
 
 ## Installing the Rise CLI
 
