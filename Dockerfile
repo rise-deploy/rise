@@ -197,7 +197,7 @@ ENV PATH="/root/.local/bin:/root/.local/share/mise/shims:${PATH}"
 # held at the last 29.0.x release (29.0.4), the newest line before the regression
 # — buildx itself is fine, so it's pinned to the current latest (0.34.1). Bump
 # docker-cli back to the 29.1+ line once the upstream issue is resolved.
-ARG PACK_VERSION=0.40.6
+ARG PACK_VERSION=0.41.0
 ARG DOCKER_CLI_VERSION=29.0.4
 ARG RAILPACK_VERSION=0.15.1
 ARG BUILDX_VERSION=0.34.1
@@ -206,7 +206,7 @@ ARG TARGETARCH
 
 RUN /root/.local/bin/mise use -g pack@${PACK_VERSION} && \
     /root/.local/bin/mise use -g docker-cli@${DOCKER_CLI_VERSION} && \
-    /root/.local/bin/mise use -g ubi:railwayapp/railpack@${RAILPACK_VERSION} && \
+    /root/.local/bin/mise use -g github:railwayapp/railpack@${RAILPACK_VERSION} && \
     /root/.local/bin/mise install
 
 # Install Docker buildx plugin manually (pinned).
