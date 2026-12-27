@@ -158,6 +158,37 @@ impl DockerBackend {
         Ok(name)
     }
 
+    /// Report a container that disappeared under the harness, with the project's
+    /// current containers and the backend's log lines about it. Captured here
+    /// because a later scenario recreates the backend, taking its logs with it.
+    fn note_vanished_container(&self, project: &str, container: &str) {
+        let mut ps = Command::new("docker");
+        ps.args([
+            "ps",
+            "-a",
+            "--filter",
+            &format!("name=rise_{project}"),
+            "--format",
+            "{{.Names}} {{.Status}}",
+        ]);
+        let mut logs = self.compose();
+        logs.args(["logs", "--no-color", "--tail=2000", "rise"]);
+        let lines = |cmd: Command| match cli::run(cmd) {
+            Ok(out) => out
+                .stdout
+                .lines()
+                .filter(|l| l.contains(project))
+                .map(|l| format!("\n      {l}"))
+                .collect::<String>(),
+            Err(e) => format!(" unavailable: {e}"),
+        };
+        report::note(&format!(
+            "{container} vanished between ps and inspect\n    containers now:{}\n    backend log:{}",
+            lines(ps),
+            lines(logs),
+        ));
+    }
+
     /// `docker compose` against the standalone + local overlays, from the repo
     /// root, with the image env the compose files reference.
     fn compose(&self) -> Command {
@@ -178,6 +209,12 @@ impl DockerBackend {
             ]);
         c
     }
+}
+
+/// Whether a docker CLI error means the object is gone. The capitalization of
+/// this message differs between docker versions.
+fn is_missing_object(stderr: &str) -> bool {
+    stderr.to_ascii_lowercase().contains("no such object")
 }
 
 impl Backend for DockerBackend {
@@ -386,10 +423,30 @@ impl Backend for DockerBackend {
     }
 
     fn app_container_labels(&self, project: &str) -> Result<String> {
-        let container = self.app_container(project)?;
-        let mut c = Command::new("docker");
-        c.args(["inspect", &container, "--format", "{{json .Config.Labels}}"]);
-        Ok(cli::run_checked(c)?.stdout)
+        // `ps` then `inspect` is not atomic: a container listed by one can be
+        // gone by the other when the reconciler replaces it in between. Retry
+        // the pair on that error alone, and record each occurrence: a Healthy
+        // deployment losing a container is worth explaining even when the
+        // replacement serves.
+        const ATTEMPTS: u32 = 5;
+        for _ in 0..ATTEMPTS {
+            let container = self.app_container(project)?;
+            let mut c = Command::new("docker");
+            c.args(["inspect", &container, "--format", "{{json .Config.Labels}}"]);
+            let out = cli::run(c)?;
+            if out.success() {
+                return Ok(out.stdout);
+            }
+            anyhow::ensure!(
+                is_missing_object(&out.stderr),
+                "docker inspect {container} failed (exit {:?}): {}",
+                out.status,
+                out.stderr.trim()
+            );
+            self.note_vanished_container(project, &container);
+            std::thread::sleep(Duration::from_secs(2));
+        }
+        anyhow::bail!("app containers of {project} vanished before inspect {ATTEMPTS} times")
     }
 
     fn traefik_api(&self, path: &str) -> Result<HttpResponse> {
@@ -460,7 +517,7 @@ impl Backend for DockerBackend {
             // `docker ps` just listed can be gone by the time `inspect` asks
             // about it. That is the convergence the caller is waiting for, not a
             // failure of it. Any other error still is one.
-            if !inspected.stderr.contains("No such object") {
+            if !is_missing_object(&inspected.stderr) {
                 anyhow::bail!(
                     "docker inspect {name} failed (exit {:?}): {}",
                     inspected.status,
@@ -495,5 +552,17 @@ impl Backend for DockerBackend {
                     .unwrap_or(false))
             },
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_missing_object;
+
+    #[test]
+    fn missing_object_matches_either_capitalization() {
+        assert!(is_missing_object("Error: No such object: rise_x"));
+        assert!(is_missing_object("error: no such object: rise_x"));
+        assert!(!is_missing_object("Cannot connect to the Docker daemon"));
     }
 }

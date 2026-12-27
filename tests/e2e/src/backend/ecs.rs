@@ -440,7 +440,9 @@ impl EcsBackend {
 
     /// `<project>.<scope>.<zone>`. One wildcard label is enough because groups
     /// and environments join the project name with a dash, not a dot.
-    fn change_dns(&self, action: &str, ip: &str) -> Result<()> {
+    ///
+    /// Returns the Route 53 change id, for [`Self::wait_dns_change`].
+    fn change_dns(&self, action: &str, ip: &str) -> Result<String> {
         let env = self.env();
         let records: Vec<serde_json::Value> = ["", "*."]
             .iter()
@@ -472,29 +474,60 @@ impl EcsBackend {
             &env.dns_zone_id,
             "--change-batch",
             &format!("file://{}", path.display()),
+            "--output",
+            "json",
         ]);
         let _ = std::fs::remove_file(&path);
-        out.map(|_| ()).with_context(|| {
+        let out = out.with_context(|| {
             format!(
                 "{action} {}.{} in {}",
                 self.scope, env.dns_zone_name, env.dns_zone_id
             )
-        })
+        })?;
+        let response: serde_json::Value =
+            serde_json::from_str(&out).context("parse the change-resource-record-sets response")?;
+        response["ChangeInfo"]["Id"]
+            .as_str()
+            .map(str::to_string)
+            .context("change-resource-record-sets returned no ChangeInfo.Id")
+    }
+
+    /// Block until Route 53 reports the change `INSYNC` on all of its
+    /// authoritative nameservers.
+    ///
+    /// Until then a lookup can reach a nameserver that does not have the
+    /// record yet and get NXDOMAIN, and the runner's resolver caches that
+    /// answer for the zone's negative TTL (15 minutes for Route 53's default
+    /// SOA). So nothing may resolve the name before this returns.
+    fn wait_dns_change(&self, change_id: &str) -> Result<()> {
+        self.aws(&[
+            "route53",
+            "wait",
+            "resource-record-sets-changed",
+            "--id",
+            change_id,
+        ])
+        .map(|_| ())
+        .with_context(|| format!("wait for Route 53 change {change_id} to reach INSYNC"))
     }
 
     /// Confirm the records just written are visible to a public resolver.
     ///
-    /// `change-resource-record-sets` succeeding means only that the API
-    /// accepted the batch for that zone id. If the registrar delegates the
+    /// Call only after [`Self::wait_dns_change`]. `INSYNC` means only that the
+    /// zone with that id serves the record. If the registrar delegates the
     /// domain to a *different* zone, the write lands where nothing queries and
     /// every later step fails looking like a broken service rather than a name
     /// that does not resolve. Recreating the bootstrap is enough to cause it: a
     /// new hosted zone gets a new nameserver set, and the delegation at the
     /// registrar still points at the old one.
+    ///
+    /// The poll outlasts the zone's 15-minute negative TTL, so an NXDOMAIN the
+    /// runner's resolver cached before this run (or despite the wait) expires
+    /// inside it rather than failing the run.
     fn verify_dns_visible(&self, host: &str) -> Result<()> {
         let resolves = http::poll(
-            Duration::from_secs(120),
-            Duration::from_secs(5),
+            Duration::from_secs(17 * 60),
+            Duration::from_secs(10),
             "the run's DNS record to resolve",
             || Ok(std::net::ToSocketAddrs::to_socket_addrs(&(host, 80)).is_ok()),
         );
@@ -521,9 +554,9 @@ impl EcsBackend {
                 .map(|out| out.split_whitespace().collect::<Vec<_>>().join(", "))
                 .unwrap_or_else(|e| format!("could not be read: {e}"));
             anyhow::bail!(
-                "{host} does not resolve, though the record was written to zone {}. \
-                 That zone is delegated to [{ns}]; {} must name exactly those \
-                 nameservers at the registrar for anything under it to resolve.",
+                "{host} does not resolve, though zone {} serves the record. That \
+                 zone's nameservers are [{ns}]; if the registrar delegates {} \
+                 to any other set, nothing under it resolves.",
                 env.dns_zone_id,
                 env.dns_zone_name,
             );
@@ -1193,7 +1226,8 @@ impl Backend for EcsBackend {
         });
 
         report::step("point this run's DNS at its Traefik", || {
-            self.change_dns("UPSERT", &traefik_ip)
+            let change_id = self.change_dns("UPSERT", &traefik_ip)?;
+            self.wait_dns_change(&change_id)
         })?;
         report::step("confirm the record resolves", || {
             self.verify_dns_visible(&format!("dex.{domain}"))
