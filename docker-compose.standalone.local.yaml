@@ -41,9 +41,9 @@ services:
       - "--api.insecure=true"
       - "--entrypoints.web.address=:80"
       - "--entrypoints.rise-catalog.address=127.0.0.1:8083"
-    # Sequences are replaced (not merged) on override, so this drops 443. :8080
+    # Compose merges `ports` across files, so `!override` is what drops 443. :8080
     # stays unpublished — the Traefik API is internal-only (rise_default).
-    ports:
+    ports: !override
       - "80:80"        # app traffic: http://<project>.rise.localhost
 
   # Dex stays internal in local mode (the base file has no public dex router —
