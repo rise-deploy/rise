@@ -67,6 +67,26 @@ Name of the Secret holding the Metacontroller webhook token
 {{- end }}
 
 {{/*
+Non-empty unless the CompositeController CRD in the cluster has no webhook
+`authorization` field (added in Metacontroller 4.16). Helm never upgrades CRDs
+from a chart's crds/ directory, so an upgraded release can still have such a CRD,
+and the API server rejects the unknown field. Where `lookup` finds nothing (first
+install, `helm template`, GitOps renderers), assume the CRDs match the chart.
+*/}}
+{{- define "rise.webhookTokenSupported" -}}
+{{- $crd := lookup "apiextensions.k8s.io/v1" "CustomResourceDefinition" "" "compositecontrollers.metacontroller.k8s.io" }}
+{{- if not $crd -}}
+true
+{{- else }}
+{{- range $crd.spec.versions }}
+{{- if and .served (dig "schema" "openAPIV3Schema" "properties" "spec" "properties" "hooks" "properties" "sync" "properties" "webhook" "properties" "authorization" "" .) -}}
+true
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+
+{{/*
 Image name
 */}}
 {{- define "rise.image" -}}

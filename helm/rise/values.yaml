@@ -129,8 +129,9 @@ metacontroller:
   # and stores it in a Secret in the release namespace, so there is nothing to
   # configure. Calls without the token must come from a live Metacontroller pod
   # IP, which fails when cluster networking rewrites source addresses (SNAT).
-  # Disable this only for a Metacontroller whose CompositeController CRD has no
-  # `authorization` field on webhooks.
+  # Needs the CRDs of Metacontroller 4.16 or newer. The chart leaves the token out
+  # when the CRD in the cluster is older. GitOps renderers cannot see the cluster:
+  # disable the token there if you run an older Metacontroller.
   webhookToken:
     enabled: true
     # Secret name (default: "<fullname>-webhook-token"). An existing Secret is

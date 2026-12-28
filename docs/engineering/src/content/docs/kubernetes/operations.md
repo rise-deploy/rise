@@ -110,6 +110,14 @@ A call that passes neither is answered with `403`, and Rise logs the source IP i
 
 Metacontroller does not start the Rise controller until the token Secret exists, so on a first install or the upgrade that introduces the token, reconciliation waits for the new Rise pod and then resumes on its own.
 
+- **Upgrade the CRDs:** Helm never upgrades CRDs, so a release first installed with Metacontroller older than 4.16 (Rise 0.22 and earlier) keeps CRDs that cannot reference the token. The upgrade still works, but Rise relies on the pod-IP check until you apply the new CRDs and upgrade again:
+
+  ```bash
+  # Use the metacontroller-helm version listed in the Rise chart's Chart.yaml
+  helm show crds oci://ghcr.io/metacontroller/metacontroller-helm --version <version> \
+    | kubectl apply --server-side --force-conflicts -f -
+  helm upgrade ...  # Same command as before
+  ```
 - **Bring your own token:** create the Secret before installing, with a `token` key of at least 32 characters, and set `metacontroller.webhookToken.secretName` if it has a different name. Rise never overwrites an existing Secret.
 - **Rotate:** Metacontroller reads the token when it starts the controller, so update the Secret and then restart the Metacontroller pod. Rise picks up the new token within a minute.
 - **Uninstall:** Rise, not Helm, creates the Secret, so `helm uninstall` leaves it behind.
@@ -156,4 +164,4 @@ metacontroller:
   namespace: "my-metacontroller"  # Namespace where your operator runs
 ```
 
-Your Metacontroller needs `get` on the token Secret, and a `CompositeController` CRD with an `authorization` field on webhooks. If the CRD does not have it, set `metacontroller.webhookToken.enabled: false`; Rise then relies on the pod-IP check alone.
+Your Metacontroller needs `get` on the token Secret. Sending the token requires Metacontroller 4.16 or newer; with an older one, Rise relies on the pod-IP check alone. If you render the chart without cluster access (Argo CD, `helm template`), also set `metacontroller.webhookToken.enabled: false` for an older Metacontroller.

@@ -1,5 +1,5 @@
 {{- define "rise.webhookAuthorization" -}}
-{{- if .Values.metacontroller.webhookToken.enabled -}}
+{{- if and .Values.metacontroller.webhookToken.enabled (include "rise.webhookTokenSupported" .) -}}
 authorization:
   type: Bearer
   secretRef:

@@ -21,11 +21,14 @@ changes:
       still checked against live Metacontroller pod IPs. The chart grants Rise
       `create` on Secrets in the release namespace and `get` on the token Secret.
     action: |-
-      No action is needed with the bundled Metacontroller. If you run your own,
-      it needs `get` on the token Secret; if its CompositeController CRD has no
-      `authorization` field on webhooks, set
-      `metacontroller.webhookToken.enabled: false`. If you pinned Rise to
-      Metacontroller's node to work around the `403`, you can remove the pin.
+      Helm does not upgrade CRDs. If the release was first installed with Rise
+      0.22 or earlier, apply the bundled Metacontroller version's CRDs and run
+      `helm upgrade` again to turn the token on (see the Kubernetes operations
+      guide); until then Rise relies on the pod-IP check. If you run your own Metacontroller, it needs version 4.16 or newer to send the token
+      and `get` on the token Secret; when rendering the chart without cluster
+      access, set `metacontroller.webhookToken.enabled: false` for an older one.
+      Once the token is on, you can remove any node pinning you added to work
+      around the `403`.
   - id: trusted-proxy-client-ip
     title: Forwarded client addresses are honoured only from trusted proxies
     group: security-and-upgrade-guidance
