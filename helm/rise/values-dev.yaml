@@ -3,6 +3,10 @@ replicaCount: 0
 
 metacontroller:
   webhookBaseUrl: "http://host.minikube.internal:3001"
+  # Rise runs on the host in development mode, which does not authenticate the
+  # webhook and so creates no token Secret.
+  webhookToken:
+    enabled: false
 
 logs:
   backend: loki

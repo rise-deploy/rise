@@ -28,3 +28,7 @@ pub mod utils;
 pub mod webhook {
     pub use rise_backend_kubernetes::webhook::*;
 }
+#[cfg(feature = "backend")]
+pub mod webhook_token {
+    pub use rise_backend_kubernetes::webhook_token::*;
+}

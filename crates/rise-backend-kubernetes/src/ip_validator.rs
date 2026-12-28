@@ -81,7 +81,15 @@ impl MetacontrollerIpValidator {
             ));
         }
 
-        check_ip(&cache.ips, addr)
+        check_ip(&cache.ips, addr).inspect_err(|_| {
+            warn!(
+                source_ip = %canonical_ip(addr.ip()),
+                metacontroller_pod_ips = ?cache.ips,
+                "Rejected a Metacontroller webhook call: it carried no valid token, and its \
+                 source IP is not a Metacontroller pod's. Cluster networking that rewrites \
+                 source addresses (SNAT) needs the webhook token"
+            );
+        })
     }
 
     async fn fetch_pod_ips(&self) -> anyhow::Result<HashSet<IpAddr>> {
@@ -119,7 +127,11 @@ fn check_ip(ips: &HashSet<IpAddr>, addr: SocketAddr) -> Result<(), (StatusCode, 
     if ips.contains(&canonical_ip(addr.ip())) {
         Ok(())
     } else {
-        Err((StatusCode::FORBIDDEN, "Webhook source IP not authorized"))
+        Err((
+            StatusCode::FORBIDDEN,
+            "Webhook caller not authorized: no valid token, and the source IP is not a \
+             Metacontroller pod's",
+        ))
     }
 }
 

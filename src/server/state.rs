@@ -1994,12 +1994,32 @@ impl AppState {
         // Kubernetes controller is configured, which is also what gates the
         // webhook listener in `server::run`.
         #[cfg(feature = "backend")]
+        let webhook_token_auth = match (
+            &settings.deployment_controller,
+            webhook_kube_client.as_ref(),
+        ) {
+            (
+                Some(crate::server::settings::DeploymentControllerSettings::Kubernetes {
+                    metacontroller_webhook_token_secret,
+                    ..
+                }),
+                Some(kube_client),
+            ) if !metacontroller_webhook_token_secret.trim().is_empty() => Some(Arc::new(
+                crate::server::deployment::webhook_token::WebhookTokenAuth::new(
+                    kube_client.clone(),
+                    metacontroller_webhook_token_secret,
+                )?,
+            )),
+            _ => None,
+        };
+        #[cfg(feature = "backend")]
         let webhook_ctx = match (resource_builder.as_ref(), webhook_kube_client.as_ref()) {
             (Some(rb), Some(kc)) => Some(Arc::new(
                 crate::server::deployment::webhook::WebhookContext {
                     kube_client: kc.clone(),
                     resource_builder: rb.clone(),
                     ip_validator: ip_validator.clone(),
+                    token_auth: webhook_token_auth,
                     deployment_store: deployment_store.clone(),
                     org_view: org_view.clone(),
                     jwt_signer: jwt_signer.clone(),

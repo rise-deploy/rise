@@ -95,18 +95,28 @@ Pod status: ImagePullBackOff
 
 ## Webhook Security
 
-The Metacontroller sync/finalize webhooks are served on a **separate internal port** (default: 3001). Authentication uses two independent layers — no shared secret is required.
+The Metacontroller sync/finalize webhooks are served on a **separate internal port** (default: 3001). No manual setup is needed to authenticate them.
 
 ### Defense-in-depth layers
 
 1. **NetworkPolicy** — restricts ingress on the webhook port to pods labelled `app.kubernetes.io/name=metacontroller-operator`. External callers and wrong-namespace pods are blocked before they reach the Rise process.
-2. **Pod-IP validation** — on every request, Rise checks that the TCP source IP belongs to a live metacontroller pod by querying the Kubernetes API (result cached for 15 seconds). If the Kubernetes API is unreachable, stale cache is used with a warning; if no cache exists yet, the request is rejected with `503`.
+2. **Caller authentication** — Rise accepts a call that passes either check:
+   - **Bearer token.** Rise generates a random token and stores it in the Secret `<fullname>-webhook-token` in the release namespace. The `CompositeController` references that Secret, so Metacontroller sends the token with every call. This works regardless of how the cluster network routes the call.
+   - **Pod IP.** Without a valid token, the TCP source IP must belong to a live metacontroller pod, looked up through the Kubernetes API (cached for 15 seconds). If the API is unreachable, the stale cache is used with a warning; if no cache exists yet, the request is rejected with `503`. This check fails when the network rewrites source addresses (SNAT), which some clusters do for Service traffic between nodes.
 
-Together these layers mean an attacker must both bypass the NetworkPolicy *and* spoof the source IP of a live metacontroller pod — neither is possible without deep cluster compromise.
+A call that passes neither is answered with `403`, and Rise logs the source IP it saw together with the metacontroller pod IPs it expected.
+
+### Webhook token
+
+Metacontroller does not start the Rise controller until the token Secret exists, so on a first install or the upgrade that introduces the token, reconciliation waits for the new Rise pod and then resumes on its own.
+
+- **Bring your own token:** create the Secret before installing, with a `token` key of at least 32 characters, and set `metacontroller.webhookToken.secretName` if it has a different name. Rise never overwrites an existing Secret.
+- **Rotate:** Metacontroller reads the token when it starts the controller, so update the Secret and then restart the Metacontroller pod. Rise picks up the new token within a minute.
+- **Uninstall:** Rise, not Helm, creates the Secret, so `helm uninstall` leaves it behind.
 
 ### In-transit confidentiality
 
-The webhook speaks plain HTTP. The two layers above address *who can call* the webhook, but not *traffic sniffing* by a compromised pod with `NET_RAW` capability or a node-level attacker. The webhook response can include Kubernetes `Secret` resources (image pull credentials), so confidentiality of that traffic matters.
+The webhook speaks plain HTTP. The layers above address *who can call* the webhook, but not *traffic sniffing* by a compromised pod with `NET_RAW` capability or a node-level attacker. The request carries the webhook token, and the response can include Kubernetes `Secret` resources (image pull credentials), so confidentiality of that traffic matters.
 
 In most managed clusters (EKS, GKE, AKS) this is covered by node-level or CNI-level encryption. On bare-metal or on-prem clusters with an unencrypted CNI (e.g. plain VXLAN Flannel), you should either enable CNI encryption (WireGuard mode in Cilium/Calico, IPsec in Flannel) or deploy a service mesh with mTLS (Istio, Linkerd) to cover this gap.
 
@@ -114,7 +124,7 @@ A future alternative would be serving port 3001 over HTTPS directly, which would
 
 ### Configuration
 
-When `metacontroller.enabled: true`, the Helm chart automatically injects the metacontroller pod namespace into the Rise config via the `RISE_METACONTROLLER_POD_NAMESPACE` environment variable. No manual configuration is needed.
+When `metacontroller.enabled: true`, the Helm chart automatically injects the metacontroller pod namespace into the Rise config via the `RISE_METACONTROLLER_POD_NAMESPACE` environment variable, and the token Secret via `RISE_METACONTROLLER_WEBHOOK_TOKEN_SECRET`. No manual configuration is needed.
 
 If you supply the Rise config directly, set:
 
@@ -123,13 +133,16 @@ deployment_controller:
   type: kubernetes
   metacontroller_webhook_port: 3001  # Default
   metacontroller_pod_namespace: "metacontroller"  # Namespace where metacontroller pods run
+  # Optional — "<namespace>/<name>" of the webhook token Secret. Your CompositeController
+  # must reference it, and Rise needs `get` and `create` on Secrets in that namespace.
+  # metacontroller_webhook_token_secret: "rise/rise-webhook-token"
   # Optional — defaults to "app.kubernetes.io/name=metacontroller-operator"
   # metacontroller_pod_label_selector: "app.kubernetes.io/name=metacontroller-operator"
 ```
 
 ### Development mode
 
-When `metacontroller_pod_namespace` is absent (or empty), pod-IP validation is skipped. Rise logs a startup warning and allows all webhook requests. This is intended for local development where Rise runs on the host outside the cluster. The server refuses to start without a namespace in any run mode other than `development`.
+When `metacontroller_pod_namespace` is absent (or empty), pod-IP validation is skipped, and with it all webhook authentication. Rise logs a startup warning and allows all webhook requests. This is intended for local development where Rise runs on the host outside the cluster. The server refuses to start without a namespace in any run mode other than `development`.
 
 ### Bring-your-own Metacontroller
 
@@ -142,3 +155,5 @@ metacontroller:
   install: false                  # Do not install the operator subchart
   namespace: "my-metacontroller"  # Namespace where your operator runs
 ```
+
+Your Metacontroller needs `get` on the token Secret, and a `CompositeController` CRD with an `authorization` field on webhooks. If the CRD does not have it, set `metacontroller.webhookToken.enabled: false`; Rise then relies on the pod-IP check alone.

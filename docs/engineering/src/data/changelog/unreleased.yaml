@@ -7,6 +7,25 @@ groups:
   - id: known-limitations
     title: Known limitations
 changes:
+  - id: metacontroller-webhook-token
+    title: Metacontroller authenticates to Rise with a token
+    group: security-and-upgrade-guidance
+    type: fix
+    impact: configuration
+    backends: [kubernetes]
+    details: |-
+      Rise rejected valid Metacontroller webhook calls with `403` when the
+      cluster network rewrote source addresses, for example between nodes.
+      Rise now generates a bearer token in a Secret in its release namespace,
+      and Metacontroller sends it with every call. Calls without the token are
+      still checked against live Metacontroller pod IPs. The chart grants Rise
+      `create` on Secrets in the release namespace and `get` on the token Secret.
+    action: |-
+      No action is needed with the bundled Metacontroller. If you run your own,
+      it needs `get` on the token Secret; if its CompositeController CRD has no
+      `authorization` field on webhooks, set
+      `metacontroller.webhookToken.enabled: false`. If you pinned Rise to
+      Metacontroller's node to work around the `403`, you can remove the pin.
   - id: trusted-proxy-client-ip
     title: Forwarded client addresses are honoured only from trusted proxies
     group: security-and-upgrade-guidance
