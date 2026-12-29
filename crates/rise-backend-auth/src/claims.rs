@@ -68,6 +68,37 @@ pub enum SessionClient {
     Browser,
     /// The CLI, signed in through the PKCE code flow or the device flow.
     Cli,
+    /// An MCP connector acting under a grant (ADR-0007). Never carried by a
+    /// signed session: the connector's own token is a [`ConnectorClaims`], and
+    /// the server marks requests it dispatches for a grant with this client.
+    Connector,
+}
+
+/// An MCP connector's access token (ADR-0007 §6), RS256 with the
+/// [`crate::RISE_CONNECTOR_TYP`] `typ`. Accepted only at the MCP endpoint
+/// (`aud`), and only while the grant it names is live: the grant, not the
+/// token, holds what the connector may do.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConnectorClaims {
+    /// Issuer (Rise public URL).
+    pub iss: String,
+    /// The MCP endpoint's canonical URL (RFC 8707 resource).
+    pub aud: String,
+    /// Canonical `user:<name>` subject of the approving User.
+    pub sub: String,
+    /// The approving `User` resource's UID.
+    pub rise_uid: Uuid,
+    /// The `UserIdentity` the approval came through.
+    pub rise_identity_uid: Uuid,
+    /// The grant this token belongs to.
+    pub rise_grant: Uuid,
+    /// The OAuth client the grant was issued to.
+    pub client_id: String,
+    /// Issued at timestamp.
+    pub iat: u64,
+    /// Expiration timestamp.
+    pub exp: u64,
 }
 
 impl std::fmt::Debug for RiseClaims {

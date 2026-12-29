@@ -283,6 +283,12 @@ pub async fn auth_middleware(
                 tracing::warn!("Auth middleware: ingress token rejected on the API path");
                 return Err((StatusCode::UNAUTHORIZED, "Invalid token".to_string()));
             }
+            RiseToken::Connector(_) => {
+                // Connector tokens are accepted only at the MCP endpoint
+                // (ADR-0007 §6): a leaked one is not an API credential.
+                tracing::warn!("Auth middleware: connector token rejected on the API path");
+                return Err((StatusCode::UNAUTHORIZED, "Invalid token".to_string()));
+            }
         }
     } else if !state.auth_settings.allow_raw_external_tokens {
         // Raw external tokens are disabled — callers must pre-exchange at

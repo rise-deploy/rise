@@ -44,6 +44,24 @@ pub const RISE_IDENTITY_TYP: &str = "rise-identity+jwt";
 /// carries the IdP's `sub` and no `rise_uid`.
 pub const RISE_SESSION_TYP: &str = "rise-session+jwt";
 
+/// Header `typ` of an MCP connector access token (ADR-0007 §6): RS256, `aud`
+/// the MCP endpoint. Matched exclusively, like [`RISE_IDENTITY_TYP`]; no other
+/// Rise token is accepted where it is, and it is accepted nowhere else.
+pub const RISE_CONNECTOR_TYP: &str = "rise-connector+jwt";
+
+/// What a connector access token is minted for. The signer stamps `iss` and
+/// `iat`/`exp`.
+pub struct ConnectorTokenSpec<'a> {
+    pub subject: &'a str,
+    pub rise_uid: Uuid,
+    pub identity_uid: Uuid,
+    pub grant: Uuid,
+    pub client_id: &'a str,
+    /// The MCP endpoint's canonical URL.
+    pub audience: &'a str,
+    pub ttl_secs: u64,
+}
+
 /// The Rise `User` resource a session token is issued for.
 #[derive(Debug, Clone)]
 pub struct SessionUser {
@@ -251,6 +269,11 @@ impl RiseTokenSigner {
     }
 
     /// HS256 decoding key, used by the central verifier.
+    #[cfg(test)]
+    pub(crate) fn hs256_encoding_key_for_tests(&self) -> &EncodingKey {
+        &self.hs256_encoding_key
+    }
+
     pub(crate) fn hs256_decoding_key(&self) -> &DecodingKey {
         &self.hs256_decoding_key
     }
@@ -550,6 +573,30 @@ impl RiseTokenSigner {
         Ok((token, claims))
     }
 
+    /// Sign an MCP connector access token (RS256, ADR-0007 §6).
+    pub fn sign_connector_jwt(
+        &self,
+        spec: ConnectorTokenSpec<'_>,
+    ) -> Result<(String, crate::ConnectorClaims), JwtSignerError> {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+        let claims = crate::ConnectorClaims {
+            iss: self.issuer.clone(),
+            aud: spec.audience.to_string(),
+            sub: spec.subject.to_string(),
+            rise_uid: spec.rise_uid,
+            rise_identity_uid: spec.identity_uid,
+            rise_grant: spec.grant,
+            client_id: spec.client_id.to_string(),
+            iat: now,
+            exp: now + spec.ttl_secs,
+        };
+        let mut header = Header::new(Algorithm::RS256);
+        header.kid = Some(self.rs256_key_id.clone());
+        header.typ = Some(RISE_CONNECTOR_TYP.to_string());
+        let token = encode(&header, &claims, &self.rs256_encoding_key)?;
+        Ok((token, claims))
+    }
+
     /// Verify and decode a Rise user JWT (HS256 only) with audience validation.
     ///
     /// Adapter over [`Self::verify_rise_jwt`] for the API authentication path:
@@ -572,11 +619,12 @@ impl RiseTokenSigner {
             // An RS256 ingress token, an exchanged access token, or a resource
             // identity token — genuinely the wrong token kind on the user-login
             // path, so reject as an alg error.
-            RiseToken::Ingress(_) | RiseToken::Access(_) | RiseToken::Identity(_) => {
-                Err(JwtSignerError::SigningFailed(
-                    jsonwebtoken::errors::ErrorKind::InvalidAlgorithm.into(),
-                ))
-            }
+            RiseToken::Ingress(_)
+            | RiseToken::Access(_)
+            | RiseToken::Identity(_)
+            | RiseToken::Connector(_) => Err(JwtSignerError::SigningFailed(
+                jsonwebtoken::errors::ErrorKind::InvalidAlgorithm.into(),
+            )),
         }
     }
 
@@ -598,7 +646,10 @@ impl RiseTokenSigner {
             }
             // An exchanged access token or a resource identity token must never
             // be honored on the ingress path.
-            RiseToken::Session(_) | RiseToken::Access(_) | RiseToken::Identity(_) => {
+            RiseToken::Session(_)
+            | RiseToken::Access(_)
+            | RiseToken::Identity(_)
+            | RiseToken::Connector(_) => {
                 return Err(JwtSignerError::SigningFailed(
                     jsonwebtoken::errors::ErrorKind::InvalidAlgorithm.into(),
                 ))
