@@ -17,6 +17,7 @@ use axum::Router;
 pub struct ConnectorState {
     pub clients: oauth::client::ClientResolver,
     pub grants: auth::GrantCache,
+    pub rate_limiter: crate::server::rate_limit::ConnectorRateLimiter,
 }
 
 impl ConnectorState {
@@ -24,6 +25,7 @@ impl ConnectorState {
         Self {
             clients: oauth::client::ClientResolver::new(ssrf),
             grants: auth::GrantCache::default(),
+            rate_limiter: crate::server::rate_limit::ConnectorRateLimiter::new(),
         }
     }
 }

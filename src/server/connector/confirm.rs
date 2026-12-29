@@ -2,11 +2,14 @@
 //!
 //! Some actions are too consequential, or need input the model must not
 //! see, to run on the model's word: deleting a project or environment,
-//! entering a secret value, and signing in a Rise CLI. The tool records the
+//! entering a secret value, trusting a CI identity to deploy (creating or
+//! changing a service account), and signing in a Rise CLI. The tool records the
 //! action and hands the agent a link; the user opens it in a browser signed
 //! in to Rise as the grant's own user, sees what the action does, and
 //! confirms or denies. Only then does Rise carry it out, through the typed
 //! API as the connector, so the grant's ceiling still bounds it.
+
+use std::collections::BTreeMap;
 
 use crate::db::connector_confirmations::{self, Confirmation};
 use crate::server::auth::context::{AuthContext, SessionDetails};
@@ -52,6 +55,27 @@ pub enum Action {
         project: String,
         environment: String,
     },
+    /// Let tokens from `issuer_url` carrying `claims` deploy the project.
+    CreateServiceAccount {
+        project: String,
+        issuer_url: String,
+        claims: BTreeMap<String, String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        allowed_environments: Option<Vec<String>>,
+    },
+    /// Change who a service account trusts; `None` keeps a field.
+    UpdateServiceAccount {
+        project: String,
+        /// Email or ID.
+        service_account: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        issuer_url: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        claims: Option<BTreeMap<String, String>>,
+        /// An empty list allows every environment.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        allowed_environments: Option<Vec<String>>,
+    },
 }
 
 impl Action {
@@ -61,6 +85,8 @@ impl Action {
             Action::SecretInput { .. } => "secret_input",
             Action::DeleteProject { .. } => "delete_project",
             Action::DeleteEnvironment { .. } => "delete_environment",
+            Action::CreateServiceAccount { .. } => "create_service_account",
+            Action::UpdateServiceAccount { .. } => "update_service_account",
         }
     }
 
@@ -88,6 +114,21 @@ impl Action {
                 project,
                 environment,
             } => format!("Confirm in Rise to delete the environment {environment} of {project}"),
+            Action::CreateServiceAccount {
+                project,
+                issuer_url,
+                ..
+            } => format!(
+                "Confirm in Rise to let CI tokens from {issuer_url} deploy the project {project}"
+            ),
+            Action::UpdateServiceAccount {
+                project,
+                service_account,
+                ..
+            } => format!(
+                "Confirm in Rise to change who the service account {service_account} of {project} \
+                 trusts"
+            ),
         }
     }
 }
@@ -114,7 +155,8 @@ pub async fn create(state: &AppState, grant_id: Uuid, action: &Action) -> anyhow
 #[derive(Debug, Serialize)]
 pub struct ConfirmationStatus {
     pub id: Uuid,
-    /// `pending`, `confirmed`, `failed`, `denied` or `expired`.
+    /// `pending`, `executing` (confirmed, being carried out), `confirmed`
+    /// (done), `failed`, `denied` or `expired`.
     pub status: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub outcome: Option<String>,
@@ -399,7 +441,8 @@ pub async fn confirm(
         }
         _ => None,
     };
-    if !connector_confirmations::settle(&state.db_pool, id, "confirmed")
+    // Claimed as `executing`: `confirmed` is recorded only once it is done.
+    if !connector_confirmations::settle(&state.db_pool, id, "executing")
         .await
         .internal_err("Failed to record the confirmation")?
     {
@@ -501,6 +544,62 @@ async fn execute(
                     )
                     .await?;
                 Ok(format!("Secret '{key}' is set"))
+            }
+            Action::CreateServiceAccount {
+                project,
+                issuer_url,
+                claims,
+                allowed_environments,
+            } => {
+                let path = format!(
+                    "/projects/{}/service-accounts",
+                    segment("project", project)?
+                );
+                let created = dispatcher
+                    .call_confirmed(
+                        principal,
+                        Method::POST,
+                        &path,
+                        Some(serde_json::json!({
+                            "issuer_url": issuer_url,
+                            "claims": claims,
+                            "allowed_environments": allowed_environments,
+                        })),
+                    )
+                    .await?;
+                let email = created
+                    .get("email")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("the new service account");
+                Ok(format!("Created {email}"))
+            }
+            Action::UpdateServiceAccount {
+                project,
+                service_account,
+                issuer_url,
+                claims,
+                allowed_environments,
+            } => {
+                let path = dispatcher
+                    .service_account_path(principal, project, service_account)
+                    .await?;
+                let mut body = serde_json::Map::new();
+                if let Some(issuer_url) = issuer_url {
+                    body.insert("issuer_url".into(), issuer_url.clone().into());
+                }
+                if let Some(claims) = claims {
+                    body.insert("claims".into(), serde_json::json!(claims));
+                }
+                if let Some(environments) = allowed_environments {
+                    body.insert(
+                        "allowed_environments".into(),
+                        serde_json::json!(environments),
+                    );
+                }
+                dispatcher
+                    .call_confirmed(principal, Method::PUT, &path, Some(body))
+                    .await?;
+                Ok(format!("Updated {service_account}"))
             }
             Action::CliLogin { .. } => unreachable!("CLI logins are approved by the caller"),
         }

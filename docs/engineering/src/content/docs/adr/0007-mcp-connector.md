@@ -221,13 +221,16 @@ ADR-0006 §7). A request is `(create, Deployment, rollback)` iff all of these
 hold:
 
 - it names `from_deployment`;
-- it overrides no image or container spec;
-- the source is in the same project and the same environment as the new
-  deployment;
+- it overrides nothing about what runs: no image, container spec, routes,
+  env overrides, identity audiences, port, replicas or resources;
+- it doesn't copy the source's env snapshot (`use_source_env_vars`), which
+  would bring back values changed since, and sets no expiry;
+- the source is in the same project, environment and deployment group as the
+  new deployment;
 - the source reached a running state there before.
 
 Any other create, including promoting a deployment into a *different*
-environment, needs `(create, Deployment)`, which is `deploy`. `deploy` gains
+environment or group, needs `(create, Deployment)`, which is `deploy`. `deploy` gains
 the `rollback` statement, so `deploy` ⊇ `operate`, and the `deploy`,
 `develop` and `admin` presets keep everything they have today.
 
@@ -417,7 +420,7 @@ check itself happens in the typed API (§5).
 | Teams | `list_teams` (to pick an owner) | — (create projects) |
 | Environments | `list_environments`, `create_environment`, `update_environment`, `delete_environment` | `view`; `configure` |
 | Env vars | `list_env_vars` (secret values masked), `set_env_var`, `delete_env_var`, `generate_secret`, `request_secret` | `view`; `env-vars` |
-| Service accounts | `list_service_accounts`, `create_service_account`, `update_service_account`, `delete_service_account` | `view`; `service-accounts` |
+| Service accounts | `list_service_accounts`, `create_service_account`, `update_service_account`, `delete_service_account` | `view`; `service-accounts` (create and update confirmed, see notes) |
 | Domains | `list_domains`, `add_domain`, `remove_domain` | `view`; `configure` |
 | Deployments | `list_deployments`, `get_deployment`, `get_deployment_logs`, `stop_deployment`, `stop_deployment_group`, `rollback_deployment` | `view`; `logs`; `operate` (§4.2; stopping a group is project-wide) |
 | CLI | `approve_cli_login`, `get_confirmation_status` | `cli_login` (§7) |
@@ -514,6 +517,17 @@ Where the implementation (`src/server/connector/`, the `/connect` pages in
   `(create, Deployment, registryCredentials)` and
   `(get, EnvironmentVariable, value)` are refused for every connector scope.
   The consent page hides `deploy` and `secrets` and the presets with them.
+- **Service-account writes are confirmed.** Trusting an OIDC issuer and
+  claims lets whoever holds such tokens deploy, and deployed code reads the
+  project's secrets, so a connector that could create or change a service
+  account on its own could deploy after all. `(create, ServiceAccount)` and
+  `(update, ServiceAccount)` are refused for a connector except when Rise
+  carries out a confirmation the user approved in the browser (an in-process
+  marker the wire can't set); the confirmation page shows the issuer and
+  claims. Listing and deleting need no confirmation.
+- **Confirmation states.** Confirming claims the action as `executing`;
+  `confirmed` is recorded only once it succeeded, `failed` with the reason
+  otherwise.
 - **Install-wide routes.** A connector reaches no full-access route except
   `POST /projects`, and `GET /teams` to pick an owner, when it may create
   projects. Only the user and their teams can own a project it creates.

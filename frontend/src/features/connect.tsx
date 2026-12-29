@@ -66,6 +66,22 @@ function connectorRows(rows: GrantRow[]): GrantRow[] {
     }));
 }
 
+/** What each `?error=` code from `/oauth/authorize` means. Unknown codes get
+ * a generic message: the page never shows text taken from the URL. */
+const AUTHORIZE_ERRORS: Record<string, string> = {
+    missing_client: 'The app did not say which client it is.',
+    client_lookup_failed: 'Rise could not look up this app. Try again.',
+    unknown_client: 'Rise does not know this app. Try connecting it again from the app.',
+    client_document: "Rise could not read this app's metadata document.",
+    client_not_allowed: 'This app is not allowed to connect to Rise.',
+    unregistered_redirect: "The app's redirect address is not registered for it.",
+    missing_redirect: 'The app did not say where to return after you approve.',
+};
+
+function authorizeErrorMessage(code: string): string {
+    return AUTHORIZE_ERRORS[code] ?? 'The app sent a request Rise could not use.';
+}
+
 /**
  * The consent page of the MCP connector's OAuth flow (ADR-0007 §3):
  * `/oauth/authorize` sends the browser here with `?request=<id>`, or with
@@ -76,7 +92,7 @@ export function Connect() {
     const [authorizeError] = useQueryParam('error');
     const [phase, setPhase] = useState<Phase>(
         authorizeError
-            ? { kind: 'error', message: authorizeError }
+            ? { kind: 'error', message: authorizeErrorMessage(authorizeError) }
             : requestId
               ? { kind: 'loading' }
               : { kind: 'error', message: 'This page is opened by an app connecting to Rise.' },

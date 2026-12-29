@@ -25,10 +25,6 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use url::Url;
 
-/// The key the IP rate limiter counts all connector OAuth requests under, in
-/// place of a project name (which can't contain a colon).
-pub(crate) const RATE_LIMIT_KEY: &str = "mcp:oauth";
-
 /// A fresh opaque secret: 256 random bits, base64url.
 pub(crate) fn random_secret() -> String {
     crate::server::auth::device::generate_device_code()

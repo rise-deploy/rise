@@ -1106,6 +1106,9 @@ fn overrides_nothing(payload: &CreateDeploymentRequest) -> bool {
         && payload.replicas.is_none()
         && payload.cpu.is_none()
         && payload.memory.is_none()
+        // The source's env snapshot would bring back values changed since.
+        && !payload.use_source_env_vars
+        && payload.expires_in.is_none()
 }
 
 async fn is_rollback(
@@ -1113,6 +1116,7 @@ async fn is_rollback(
     payload: &CreateDeploymentRequest,
     project_id: uuid::Uuid,
     environment_id: uuid::Uuid,
+    group: &str,
 ) -> Result<bool, ServerError> {
     let Some(source_id) = payload.from_deployment.as_deref() else {
         return Ok(false);
@@ -1124,8 +1128,11 @@ async fn is_rollback(
         db_deployments::find_by_project_and_deployment_id(&state.db_pool, project_id, source_id)
             .await
             .internal_err("Failed to find source deployment")?;
+    // Another group (a new URL) would be a promotion, not a rollback.
     Ok(source.is_some_and(|source| {
-        source.environment_id == environment_id && source.first_healthy_at.is_some()
+        source.environment_id == environment_id
+            && source.deployment_group == group
+            && source.first_healthy_at.is_some()
     }))
 }
 
@@ -1300,12 +1307,19 @@ pub async fn create_deployment(
     // rollback (ADR-0007 §4.2) needs only `(create, Deployment, rollback)`,
     // which `operate` holds without `deploy`.
     if let Some(scope) = &scope {
-        let operation =
-            if is_rollback(&state, &payload, project.id, resolved_environment.id).await? {
-                Operation::sub(Verb::Create, Kind::Deployment, Subresource::Rollback)
-            } else {
-                Operation::new(Verb::Create, Kind::Deployment)
-            };
+        let operation = if is_rollback(
+            &state,
+            &payload,
+            project.id,
+            resolved_environment.id,
+            &resolved_group,
+        )
+        .await?
+        {
+            Operation::sub(Verb::Create, Kind::Deployment, Subresource::Rollback)
+        } else {
+            Operation::new(Verb::Create, Kind::Deployment)
+        };
         scope.require(
             operation,
             &project.name,
@@ -3778,9 +3792,9 @@ mod tests {
     #[test]
     fn a_plain_redeploy_overrides_nothing() {
         assert!(overrides_nothing(&rollback_request(serde_json::json!({}))));
-        // Where it lands and how long it lives don't change what runs.
+        // The group is checked against the source's by `is_rollback`.
         assert!(overrides_nothing(&rollback_request(
-            serde_json::json!({"group": "default", "expires_in": "2h"})
+            serde_json::json!({"group": "default"})
         )));
     }
 
@@ -3796,6 +3810,8 @@ mod tests {
             serde_json::json!({"env_overrides": [{"key": "A", "value": "b"}]}),
             serde_json::json!({"identity_audiences": {"token": "https://example.com"}}),
             serde_json::json!({"containers": []}),
+            serde_json::json!({"use_source_env_vars": true}),
+            serde_json::json!({"expires_in": "2h"}),
         ] {
             assert!(
                 !overrides_nothing(&rollback_request(extra.clone())),

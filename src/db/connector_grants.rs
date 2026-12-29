@@ -185,52 +185,72 @@ pub enum RefreshOutcome {
     Rotated(Uuid),
     /// The token was already rotated: someone else holds a copy.
     Reused(Uuid),
+    /// The token's grant is past its absolute expiry or unused since the idle
+    /// cutoff. Nothing was changed.
+    Expired(Uuid),
     /// No such token.
     Unknown,
 }
 
-/// Rotate a refresh token: mark it used and add its successor, atomically.
+/// Rotate a refresh token: mark it used, add its successor and mark its grant
+/// used, atomically. A grant that has expired, by `absolute_expires_at` or by
+/// being unused since `idle_cutoff`, is reported and left untouched, so a
+/// refresh can't revive it.
 pub async fn rotate_refresh_token(
     pool: &PgPool,
     token_hash: &[u8],
     successor_hash: &[u8],
+    idle_cutoff: DateTime<Utc>,
 ) -> Result<RefreshOutcome> {
     let mut tx = pool.begin().await?;
-    let rotated = sqlx::query_scalar!(
+    let found = sqlx::query!(
         r#"
-        UPDATE connector_refresh_tokens SET rotated_at = NOW()
-        WHERE token_hash = $1 AND rotated_at IS NULL
-        RETURNING grant_id
+        SELECT t.grant_id,
+               t.rotated_at IS NOT NULL AS "rotated!",
+               (g.absolute_expires_at <= NOW() OR g.last_used_at < $2) AS "expired!"
+        FROM connector_refresh_tokens t
+        JOIN connector_grants g ON g.id = t.grant_id
+        WHERE t.token_hash = $1
+        FOR UPDATE OF t, g
         "#,
         token_hash,
+        idle_cutoff,
     )
     .fetch_optional(&mut *tx)
     .await?;
-    let Some(grant_id) = rotated else {
+    let Some(found) = found else {
         tx.rollback().await?;
-        let reused = sqlx::query_scalar!(
-            "SELECT grant_id FROM connector_refresh_tokens WHERE token_hash = $1",
-            token_hash,
-        )
-        .fetch_optional(pool)
-        .await?;
-        return Ok(reused.map_or(RefreshOutcome::Unknown, RefreshOutcome::Reused));
+        return Ok(RefreshOutcome::Unknown);
     };
+    if found.rotated {
+        tx.rollback().await?;
+        return Ok(RefreshOutcome::Reused(found.grant_id));
+    }
+    if found.expired {
+        tx.rollback().await?;
+        return Ok(RefreshOutcome::Expired(found.grant_id));
+    }
+    sqlx::query!(
+        "UPDATE connector_refresh_tokens SET rotated_at = NOW() WHERE token_hash = $1",
+        token_hash,
+    )
+    .execute(&mut *tx)
+    .await?;
     sqlx::query!(
         "INSERT INTO connector_refresh_tokens (token_hash, grant_id) VALUES ($1, $2)",
         successor_hash,
-        grant_id,
+        found.grant_id,
     )
     .execute(&mut *tx)
     .await?;
     sqlx::query!(
         "UPDATE connector_grants SET last_used_at = NOW() WHERE id = $1",
-        grant_id
+        found.grant_id
     )
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
-    Ok(RefreshOutcome::Rotated(grant_id))
+    Ok(RefreshOutcome::Rotated(found.grant_id))
 }
 
 /// Delete grants past their absolute expiry or unused since `idle_cutoff`,

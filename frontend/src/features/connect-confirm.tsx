@@ -51,6 +51,8 @@ function title(action: ConnectorAction): string {
         case 'delete_environment': return `Delete environment ${action.environment} of ${action.project}?`;
         case 'secret_input': return `Set the secret ${action.key}`;
         case 'cli_login': return 'Sign in a Rise CLI?';
+        case 'create_service_account': return `Let a CI system deploy ${action.project}?`;
+        case 'update_service_account': return `Change service account ${action.service_account}?`;
     }
 }
 
@@ -75,7 +77,11 @@ export function ConfirmConnectorAction({ confirmationId }: { confirmationId: str
                 setPhase({
                     kind: 'done',
                     tone: confirmation.status === 'failed' ? 'err' : 'info',
-                    message: confirmation.outcome ?? `This action was already ${confirmation.status}.`,
+                    message:
+                        confirmation.outcome ??
+                        (confirmation.status === 'executing'
+                            ? 'You confirmed this; Rise is carrying it out.'
+                            : `This action was already ${confirmation.status}.`),
                 });
                 return;
             }
@@ -200,6 +206,36 @@ export function ConfirmConnectorAction({ confirmationId }: { confirmationId: str
                                             <Alert tone="warn" icon="info">
                                                 Only confirm if this code matches the one in the terminal you or your agent just
                                                 started. The CLI can deploy with the access above.
+                                            </Alert>
+                                        </>
+                                    )}
+                                    {(action.kind === 'create_service_account' || action.kind === 'update_service_account') && (
+                                        <>
+                                            <KV>
+                                                <KVRow k="Project">{action.project}</KVRow>
+                                                {action.kind === 'update_service_account' && (
+                                                    <KVRow k="Service account"><span className="mono">{action.service_account}</span></KVRow>
+                                                )}
+                                                {action.issuer_url !== undefined && (
+                                                    <KVRow k="Token issuer"><span className="mono">{action.issuer_url}</span></KVRow>
+                                                )}
+                                                {action.claims !== undefined && (
+                                                    <KVRow k="Required claims">
+                                                        <span className="mono">
+                                                            {Object.entries(action.claims).map(([k, v]) => `${k} = ${v}`).join(', ')}
+                                                        </span>
+                                                    </KVRow>
+                                                )}
+                                                {action.allowed_environments !== undefined && (
+                                                    <KVRow k="Environments">
+                                                        {action.allowed_environments.length > 0 ? action.allowed_environments.join(', ') : 'all'}
+                                                    </KVRow>
+                                                )}
+                                            </KV>
+                                            <Alert tone="warn" icon="info">
+                                                Anyone who can get a token from this issuer with these claims can deploy
+                                                code to the project, and that code can read its secrets. Only confirm if you
+                                                recognize the issuer and the claims.
                                             </Alert>
                                         </>
                                     )}

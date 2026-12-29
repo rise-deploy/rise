@@ -70,7 +70,7 @@ These are the non-obvious rules you MUST follow. Violating them causes silent fa
 
 ### 0. Prefer the Rise MCP connector when it is connected
 
-If your tools include Rise's MCP connector (tools such as `whoami`, `create_project`, `generate_secret`), use it for everything except building and deploying: projects, environments, env vars, secrets, service accounts, domains, deployment status, logs, stop and rollback. It works within what the user approved when they connected it; a refusal saying the connection's access doesn't cover something means ask the user, not retry.
+If your tools include Rise's MCP connector (tools such as `whoami`, `create_project`, `generate_secret`), use it for everything except building and deploying: projects, environments, env vars, secrets, service accounts, domains, deployment status, logs, stop and rollback. It works within what the user approved when they connected it; a refusal saying the connection's access doesn't cover something means ask the user, not retry. Deletes, secret entry, service-account changes and CLI logins wait for the user to confirm on a Rise page: pass on the link if the tool returns one, then check `get_confirmation_status`.
 
 - Set random secrets with `generate_secret` and ask for user-held secrets with `request_secret`, so you never see their values. Don't put secrets in `set_env_var`.
 - `delete_project`, `delete_environment`, `request_secret` and `approve_cli_login` return a link. Give it to the user verbatim, then poll `get_confirmation_status`.

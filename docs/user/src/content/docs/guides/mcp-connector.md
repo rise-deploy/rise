@@ -59,7 +59,7 @@ older than a few minutes.
 | Teams | `list_teams` (owners for new projects) |
 | Environments | `list_environments`, `create_environment`, `update_environment`, `delete_environment`¹ |
 | Variables | `list_env_vars`, `set_env_var`, `delete_env_var`, `generate_secret`, `request_secret`¹ |
-| Service accounts | `list_service_accounts`, `create_service_account`, `update_service_account`, `delete_service_account` |
+| Service accounts | `list_service_accounts`, `create_service_account`¹, `update_service_account`¹, `delete_service_account` |
 | Domains | `list_domains`, `add_domain`, `remove_domain` |
 | Deployments | `list_deployments`, `get_deployment`, `get_deployment_logs`, `stop_deployment`, `stop_deployment_group`, `rollback_deployment` |
 | CLI | `approve_cli_login`¹, `get_confirmation_status` |
@@ -83,8 +83,9 @@ the value, so it has seen it.
 
 ### Confirmations
 
-Deleting a project or environment, entering a secret, and signing in a CLI
-need your confirmation on a Rise page, `https://<rise>/connect/confirm/…`.
+Deleting a project or environment, entering a secret, creating or changing a
+service account (whoever it trusts can deploy code that reads the project's
+secrets), and signing in a CLI need your confirmation on a Rise page, `https://<rise>/connect/confirm/…`.
 Clients that support it (URL-mode elicitation) offer to open the page for you
 and get the outcome when you're done; with others, the agent gives you the link
 and checks back with `get_confirmation_status`. Open it while signed in to

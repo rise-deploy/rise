@@ -102,15 +102,18 @@ CREATE INDEX idx_connector_refresh_tokens_grant_id ON connector_refresh_tokens (
 
 -- Actions a connector may take only after the user confirms them in the
 -- browser: approving a CLI login, entering a secret, deleting a project or
--- environment.
+-- environment, creating or changing a service account.
 CREATE TABLE connector_confirmations (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     grant_id UUID NOT NULL REFERENCES connector_grants(id) ON DELETE CASCADE,
     kind TEXT NOT NULL
-        CHECK (kind IN ('cli_login', 'secret_input', 'delete_project', 'delete_environment')),
+        CHECK (kind IN (
+            'cli_login', 'secret_input', 'delete_project', 'delete_environment',
+            'create_service_account', 'update_service_account'
+        )),
     payload JSONB NOT NULL,
     status TEXT NOT NULL DEFAULT 'pending'
-        CHECK (status IN ('pending', 'confirmed', 'failed', 'denied')),
+        CHECK (status IN ('pending', 'executing', 'confirmed', 'failed', 'denied')),
     -- What happened once confirmed, for the agent to read; never a secret.
     outcome TEXT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),

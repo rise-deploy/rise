@@ -4,7 +4,7 @@
 //! always shows a registered client as unverified.
 
 use super::client::{registration_allowed, ClientMetadata};
-use super::{random_secret, OAuthError, RATE_LIMIT_KEY};
+use super::{random_secret, OAuthError};
 use crate::db::oauth_clients;
 use crate::server::client_ip::ClientIp;
 use crate::server::state::AppState;
@@ -25,8 +25,12 @@ pub async fn register(
         return StatusCode::NOT_FOUND.into_response();
     }
     if let Err(retry_after) = state
-        .oauth_rate_limiter
-        .increment_and_check(&client_ip.rate_limit_key(), None, RATE_LIMIT_KEY)
+        .connector
+        .rate_limiter
+        .hit(
+            crate::server::rate_limit::ConnectorEndpoint::Register,
+            &client_ip.rate_limit_key(),
+        )
         .await
     {
         tracing::warn!(ip = %client_ip, "Connector client registration rate limited");

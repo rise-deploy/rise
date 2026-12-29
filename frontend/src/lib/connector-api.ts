@@ -79,14 +79,29 @@ export type ConnectorAction =
     | { kind: 'cli_login'; user_code: string }
     | { kind: 'secret_input'; project: string; key: string; environment?: string }
     | { kind: 'delete_project'; project: string }
-    | { kind: 'delete_environment'; project: string; environment: string };
+    | { kind: 'delete_environment'; project: string; environment: string }
+    | {
+          kind: 'create_service_account';
+          project: string;
+          issuer_url: string;
+          claims: Record<string, string>;
+          allowed_environments?: string[];
+      }
+    | {
+          kind: 'update_service_account';
+          project: string;
+          service_account: string;
+          issuer_url?: string;
+          claims?: Record<string, string>;
+          allowed_environments?: string[];
+      };
 
 /** An action a connected app asks the user to confirm. */
 export interface ConnectorConfirmation {
     id: string;
     client: ConnectorClient;
     action: ConnectorAction;
-    status: 'pending' | 'confirmed' | 'failed' | 'denied';
+    status: 'pending' | 'executing' | 'confirmed' | 'failed' | 'denied';
     outcome?: string;
     expires_at: string;
     reauth_required: boolean;

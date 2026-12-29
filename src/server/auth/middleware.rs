@@ -45,6 +45,10 @@ fn establish_connector_session(
     req: &mut Request,
 ) -> Result<(), (StatusCode, String)> {
     let live = &connector.0;
+    let user_confirmed = req
+        .extensions()
+        .get::<crate::server::connector::dispatch::UserConfirmed>()
+        .is_some();
     let invalid = |e: &dyn std::fmt::Display| {
         tracing::error!(grant = %live.grant.id, "Connector grant carries an unreadable ceiling: {e}");
         (
@@ -77,6 +81,7 @@ fn establish_connector_session(
         &state.default_organization_name,
         ConnectorScope {
             create_projects: live.grant.create_projects.is_some(),
+            user_confirmed,
         },
     ));
     extensions.insert(live.user.clone());

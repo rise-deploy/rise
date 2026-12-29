@@ -6,6 +6,7 @@
 //! the retry reports the outcome. Other clients get the link and a
 //! confirmation id to poll with `get_confirmation_status`.
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use super::{principal, respond, RiseMcp};
@@ -105,6 +106,37 @@ pub struct RequestSecretArgs {
 pub struct CliLoginArgs {
     /// The code `rise login --device` printed, e.g. `BCDF-GHJK`.
     pub user_code: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct CreateServiceAccountArgs {
+    /// Project name.
+    pub project: String,
+    /// OIDC issuer of the CI system's tokens, e.g.
+    /// `https://token.actions.githubusercontent.com` or `https://gitlab.com`.
+    pub issuer_url: String,
+    /// Claims a token must carry, e.g. `{"repository": "org/repo"}`. Must
+    /// include `aud` and at least one other claim.
+    pub claims: BTreeMap<String, String>,
+    /// Environments it may deploy to; all when absent.
+    #[serde(default)]
+    pub allowed_environments: Option<Vec<String>>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct UpdateServiceAccountArgs {
+    /// Project name.
+    pub project: String,
+    /// The service account's email (or ID), as `list_service_accounts` shows.
+    pub service_account: String,
+    #[serde(default)]
+    pub issuer_url: Option<String>,
+    /// Replaces the required claims.
+    #[serde(default)]
+    pub claims: Option<BTreeMap<String, String>>,
+    /// Replaces the allowed environments; an empty list allows all.
+    #[serde(default)]
+    pub allowed_environments: Option<Vec<String>>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -281,8 +313,87 @@ impl RiseMcp {
     }
 
     #[tool(
-        description = "Check a confirmation a tool asked for: `pending`, `confirmed` (done), \
-                       `failed`, `denied` or `expired`.",
+        description = "Create a service account, once the user confirms in the browser: lets a \
+                       CI system (GitHub Actions, GitLab CI, ...) deploy the project with its own \
+                       OIDC tokens, no stored secret. If it answers `pending`, give the user its \
+                       link and poll `get_confirmation_status`.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn create_service_account(
+        &self,
+        Extension(parts): Extension<Parts>,
+        ctx: RequestContext<RoleServer>,
+        state: RequestState,
+        responses: InputResponses,
+        Parameters(args): Parameters<CreateServiceAccountArgs>,
+    ) -> Result<CallToolResponse, ErrorData> {
+        let principal = principal(&parts)?;
+        let action = Action::CreateServiceAccount {
+            project: args.project.clone(),
+            issuer_url: args.issuer_url,
+            claims: args.claims,
+            allowed_environments: args.allowed_environments,
+        };
+        if let Some(retry) = retry_of(state, responses) {
+            return self.resume(&principal, action, retry).await;
+        }
+        let checked = async {
+            let project = segment("project", &args.project)?;
+            // The connector must be able to see the project's service accounts.
+            self.dispatcher
+                .get(&principal, &format!("/projects/{project}/service-accounts"))
+                .await
+        }
+        .await;
+        self.ask(&principal, &ctx, checked.map(|_| action)).await
+    }
+
+    #[tool(
+        description = "Change a service account's issuer, required claims or allowed \
+                       environments, once the user confirms in the browser. If it answers \
+                       `pending`, give the user its link and poll `get_confirmation_status`.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn update_service_account(
+        &self,
+        Extension(parts): Extension<Parts>,
+        ctx: RequestContext<RoleServer>,
+        state: RequestState,
+        responses: InputResponses,
+        Parameters(args): Parameters<UpdateServiceAccountArgs>,
+    ) -> Result<CallToolResponse, ErrorData> {
+        let principal = principal(&parts)?;
+        let action = Action::UpdateServiceAccount {
+            project: args.project.clone(),
+            service_account: args.service_account.clone(),
+            issuer_url: args.issuer_url,
+            claims: args.claims,
+            allowed_environments: args.allowed_environments,
+        };
+        if let Some(retry) = retry_of(state, responses) {
+            return self.resume(&principal, action, retry).await;
+        }
+        let checked = self
+            .dispatcher
+            .service_account_path(&principal, &args.project, &args.service_account)
+            .await;
+        self.ask(&principal, &ctx, checked.map(|_| action)).await
+    }
+
+    #[tool(
+        description = "Check a confirmation a tool asked for: `pending`, `executing` \
+                       (confirmed, being carried out), `confirmed` (done), `failed`, `denied` or \
+                       `expired`.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn get_confirmation_status(
@@ -390,7 +501,8 @@ impl RiseMcp {
                 let status = confirm::status(&self.state, grant, retry.id)
                     .await
                     .map_err(internal)?;
-                if status.status != "pending" || waited >= DECISION_WAIT {
+                let undecided = matches!(status.status.as_str(), "pending" | "executing");
+                if !undecided || waited >= DECISION_WAIT {
                     break status;
                 }
                 tokio::time::sleep(DECISION_POLL).await;
@@ -400,6 +512,12 @@ impl RiseMcp {
             match status.status.as_str() {
                 "confirmed" => Ok(serde_json::to_value(status).unwrap_or_default()),
                 "pending" => Ok(pending(retry.id, &url)),
+                "executing" => Ok(json!({
+                    "status": "executing",
+                    "confirmation_id": retry.id,
+                    "next": "The user confirmed and Rise is carrying it out; call \
+                             get_confirmation_status for the outcome.",
+                })),
                 "denied" => Err(ApiError::new(
                     StatusCode::FORBIDDEN,
                     "The user declined; nothing was changed",

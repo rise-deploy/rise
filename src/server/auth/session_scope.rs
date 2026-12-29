@@ -57,6 +57,9 @@ pub struct SessionScope {
 pub struct ConnectorScope {
     /// The grant may create projects.
     pub create_projects: bool,
+    /// The request carries out an action the user confirmed in the browser
+    /// (ADR-0007 §7), so it may do what needs that confirmation.
+    pub user_confirmed: bool,
 }
 
 /// Operations no connector performs, whatever its grant (ADR-0007 §8):
@@ -68,6 +71,14 @@ fn forbidden_to_connectors(op: Operation) -> bool {
         || op == Operation::sub(Update, Deployment, Subresource::Status)
         || op == Operation::sub(Create, Deployment, Subresource::RegistryCredentials)
         || op == Operation::sub(Get, EnvironmentVariable, Subresource::Value)
+}
+
+/// Operations a connector performs only as an action the user confirmed in
+/// the browser: trusting a new deployer identity is as good as deploying.
+fn needs_user_confirmation(op: Operation) -> bool {
+    use Kind::*;
+    use Verb::*;
+    op == Operation::new(Create, ServiceAccount) || op == Operation::new(Update, ServiceAccount)
 }
 
 impl SessionScope {
@@ -100,6 +111,14 @@ impl SessionScope {
         self.connector.is_some()
     }
 
+    /// Whether the connector is refused `op` whatever its ceiling.
+    fn connector_refuses(&self, op: Operation) -> bool {
+        self.connector.is_some_and(|connector| {
+            forbidden_to_connectors(op)
+                || (needs_user_confirmation(op) && !connector.user_confirmed)
+        })
+    }
+
     /// Whether the connector may create projects: its grant allows it, or is
     /// full access. Never for a scoped login.
     fn may_create_projects(&self) -> bool {
@@ -111,7 +130,7 @@ impl SessionScope {
     /// `environment` means per kind).
     pub fn allows(&self, op: Operation, project: &str, environment: Option<&str>) -> bool {
         self.consulted.store(true, Ordering::Relaxed);
-        if self.is_connector() && forbidden_to_connectors(op) {
+        if self.connector_refuses(op) {
             return false;
         }
         let Some(ceiling) = &self.ceiling else {
@@ -179,7 +198,7 @@ impl SessionScope {
     /// there may be listed and filtered per item with [`Self::allows`].
     pub fn may_reach(&self, op: Operation, project: &str) -> bool {
         self.consulted.store(true, Ordering::Relaxed);
-        if self.is_connector() && forbidden_to_connectors(op) {
+        if self.connector_refuses(op) {
             return false;
         }
         match &self.ceiling {
@@ -196,6 +215,9 @@ impl SessionScope {
         if self.is_connector() {
             let remedy = if forbidden_to_connectors(op) {
                 "No connector may do this; use the Rise CLI."
+            } else if needs_user_confirmation(op) {
+                "A connector does this only once the user confirms it in the browser; use the \
+                 connector's tool for it."
             } else {
                 "Disconnect and reconnect it in Rise to grant more access."
             };
@@ -725,7 +747,14 @@ pub(crate) mod tests {
             let details = rise_backend_auth::session_scope::compile("default", &request).unwrap();
             SessionCeiling::parse(&details).unwrap()
         });
-        SessionScope::connector(ceiling, "default", ConnectorScope { create_projects })
+        SessionScope::connector(
+            ceiling,
+            "default",
+            ConnectorScope {
+                create_projects,
+                user_confirmed: false,
+            },
+        )
     }
 
     #[test]
@@ -782,10 +811,45 @@ pub(crate) mod tests {
             "default",
             ConnectorScope {
                 create_projects: true,
+                user_confirmed: false,
             },
         );
         assert!(!scope.allows(Operation::new(Verb::Get, Kind::Project), "app", None));
         assert!(scope.may_create_projects());
+    }
+
+    #[test]
+    fn connectors_trust_deployer_identities_only_once_the_user_confirms() {
+        let ceiling = || {
+            let request: AccessRequest = serde_json::from_value(serde_json::json!(
+                {"kind": "restricted", "grants": [{"project": "app", "preset": "manage"}]}
+            ))
+            .unwrap();
+            let details = rise_backend_auth::session_scope::compile("default", &request).unwrap();
+            SessionCeiling::parse(&details).unwrap()
+        };
+        let scope = |user_confirmed| {
+            SessionScope::connector(
+                Some(ceiling()),
+                "default",
+                ConnectorScope {
+                    create_projects: false,
+                    user_confirmed,
+                },
+            )
+        };
+        for verb in [Verb::Create, Verb::Update] {
+            let op = Operation::new(verb, Kind::ServiceAccount);
+            assert!(!scope(false).allows(op, "app", None), "{verb:?}");
+            assert!(scope(true).allows(op, "app", None), "{verb:?}");
+        }
+        // Listing and deleting need no confirmation; deploying is never allowed.
+        let list = Operation::new(Verb::List, Kind::ServiceAccount);
+        let delete = Operation::new(Verb::Delete, Kind::ServiceAccount);
+        assert!(scope(false).allows(list, "app", None));
+        assert!(scope(false).allows(delete, "app", None));
+        let deploy = Operation::new(Verb::Create, Kind::Deployment);
+        assert!(!scope(true).allows(deploy, "app", None));
     }
 
     #[test]

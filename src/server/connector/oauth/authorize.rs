@@ -7,13 +7,12 @@
 //! carrying `iss` (RFC 9207) like every authorization response.
 
 use super::client::ClientError;
-use super::{is_pkce_value, redirect_with, RATE_LIMIT_KEY};
+use super::{is_pkce_value, redirect_with};
 use crate::db::connector_authorizations::{self, NewAuthorizationRequest};
 use crate::server::client_ip::ClientIp;
 use crate::server::connector::resource_url;
 use crate::server::state::AppState;
 use axum::extract::{Query, State};
-use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Redirect, Response};
 use chrono::Utc;
 use rise_backend_auth::session_scope::AccessRequest;
@@ -38,28 +37,54 @@ pub struct AuthorizeQuery {
     rise_access: Option<String>,
 }
 
-/// Send the browser to the consent page to show `message`.
-fn show_error(message: &str) -> Response {
-    let encoded: String = url::form_urlencoded::byte_serialize(message.as_bytes()).collect();
-    Redirect::to(&format!("/connect?error={encoded}")).into_response()
+/// Why `/oauth/authorize` couldn't redirect back to the client. The consent
+/// page shows a fixed message per code, so a crafted link can't make Rise's
+/// own page display text of its choosing.
+#[derive(Debug, Clone, Copy)]
+enum AuthorizeFailure {
+    MissingClient,
+    ClientLookupFailed,
+    UnknownClient,
+    ClientDocument,
+    ClientNotAllowed,
+    UnregisteredRedirect,
+    MissingRedirect,
+}
+
+impl AuthorizeFailure {
+    fn code(self) -> &'static str {
+        match self {
+            Self::MissingClient => "missing_client",
+            Self::ClientLookupFailed => "client_lookup_failed",
+            Self::UnknownClient => "unknown_client",
+            Self::ClientDocument => "client_document",
+            Self::ClientNotAllowed => "client_not_allowed",
+            Self::UnregisteredRedirect => "unregistered_redirect",
+            Self::MissingRedirect => "missing_redirect",
+        }
+    }
+}
+
+/// Show `failure` on the consent page: the request can't be trusted with a
+/// redirect back to the client.
+fn show_error(failure: AuthorizeFailure) -> Response {
+    Redirect::to(&format!("/connect?error={}", failure.code())).into_response()
 }
 
 pub async fn authorize(
     State(state): State<AppState>,
     client_ip: ClientIp,
-    headers: HeaderMap,
     Query(query): Query<AuthorizeQuery>,
 ) -> Response {
     if !state.mcp_settings.enabled {
         return axum::http::StatusCode::NOT_FOUND.into_response();
     }
-    let session_key = crate::server::rate_limit::extract_session_key(&headers);
     if let Err(retry_after) = state
-        .oauth_rate_limiter
-        .increment_and_check(
+        .connector
+        .rate_limiter
+        .hit(
+            crate::server::rate_limit::ConnectorEndpoint::Authorize,
             &client_ip.rate_limit_key(),
-            session_key.as_deref(),
-            RATE_LIMIT_KEY,
         )
         .await
     {
@@ -68,7 +93,7 @@ pub async fn authorize(
     }
 
     let Some(client_id) = query.client_id.as_deref() else {
-        return show_error("The request does not name a client.");
+        return show_error(AuthorizeFailure::MissingClient);
     };
     let client = match state
         .connector
@@ -79,18 +104,23 @@ pub async fn authorize(
         Ok(client) => client,
         Err(ClientError::Store(e)) => {
             tracing::error!("Failed to look up an OAuth client: {e:?}");
-            return show_error("Rise could not look up this client. Try again.");
+            return show_error(AuthorizeFailure::ClientLookupFailed);
         }
         Err(e) => {
             tracing::info!(client_id, "Connector authorization refused: {e}");
-            return show_error(&e.to_string());
+            return show_error(match e {
+                ClientError::Unknown => AuthorizeFailure::UnknownClient,
+                ClientError::Document(_) => AuthorizeFailure::ClientDocument,
+                ClientError::NotAllowed => AuthorizeFailure::ClientNotAllowed,
+                ClientError::Store(_) => AuthorizeFailure::ClientLookupFailed,
+            });
         }
     };
     let redirect_uri = match query.redirect_uri {
         Some(uri) if client.accepts_redirect(&uri) => uri,
-        Some(_) => return show_error("The redirect URI is not registered for this client."),
+        Some(_) => return show_error(AuthorizeFailure::UnregisteredRedirect),
         None if client.redirect_uris.len() == 1 => client.redirect_uris[0].clone(),
-        None => return show_error("The request does not name a redirect URI."),
+        None => return show_error(AuthorizeFailure::MissingRedirect),
     };
 
     // From here on the client is told what went wrong.

@@ -51,6 +51,12 @@ impl std::fmt::Display for ApiError {
     }
 }
 
+/// Marks an in-process request that carries out an action the user confirmed
+/// in the browser. Only [`Dispatcher::call_confirmed`] sets it; a request
+/// from the wire can't carry it.
+#[derive(Clone, Copy, Debug)]
+pub struct UserConfirmed;
+
 /// Runs typed-API requests in-process.
 #[derive(Clone)]
 pub struct Dispatcher {
@@ -80,6 +86,30 @@ impl Dispatcher {
         path: &str,
         body: Option<impl Serialize>,
     ) -> Result<Value, ApiError> {
+        self.send(principal, method, path, body, false).await
+    }
+
+    /// [`Self::call`] for an action the user confirmed in the browser: the
+    /// scope guard then allows what a connector does only with that
+    /// confirmation. Its ceiling still applies.
+    pub async fn call_confirmed(
+        &self,
+        principal: &ConnectorPrincipal,
+        method: Method,
+        path: &str,
+        body: Option<impl Serialize>,
+    ) -> Result<Value, ApiError> {
+        self.send(principal, method, path, body, true).await
+    }
+
+    async fn send(
+        &self,
+        principal: &ConnectorPrincipal,
+        method: Method,
+        path: &str,
+        body: Option<impl Serialize>,
+        user_confirmed: bool,
+    ) -> Result<Value, ApiError> {
         let mut builder = Request::builder()
             .method(method)
             .uri(format!("/api/v1{path}"));
@@ -97,6 +127,9 @@ impl Dispatcher {
             .body(body)
             .map_err(|e| ApiError::invalid(format!("Invalid request: {e}")))?;
         request.extensions_mut().insert(principal.clone());
+        if user_confirmed {
+            request.extensions_mut().insert(UserConfirmed);
+        }
 
         let response = match self.router.clone().oneshot(request).await {
             Ok(response) => response,
@@ -123,6 +156,38 @@ impl Dispatcher {
             });
         }
         Err(error_from(status, &bytes))
+    }
+
+    /// The path of `project`'s service account named by email or ID.
+    pub async fn service_account_path(
+        &self,
+        principal: &ConnectorPrincipal,
+        project: &str,
+        service_account: &str,
+    ) -> Result<String, ApiError> {
+        let project = segment("project", project)?;
+        let base = format!("/projects/{project}/service-accounts");
+        let listed = self.get(principal, &base).await?;
+        let accounts = listed
+            .get("service_accounts")
+            .unwrap_or(&listed)
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        let id = accounts
+            .iter()
+            .find(|sa| {
+                sa.get("email").and_then(Value::as_str) == Some(service_account)
+                    || sa.get("id").and_then(Value::as_str) == Some(service_account)
+            })
+            .and_then(|sa| sa.get("id").and_then(Value::as_str))
+            .ok_or_else(|| {
+                ApiError::new(
+                    StatusCode::NOT_FOUND,
+                    format!("Service account '{service_account}' not found in '{project}'"),
+                )
+            })?;
+        Ok(format!("{base}/{}", segment("service account ID", id)?))
     }
 }
 
@@ -155,7 +220,9 @@ impl Dispatcher {
             return Err(error_from(status, &bytes));
         }
         let mut stream = response.into_body().into_data_stream();
-        let mut buffer = String::new();
+        // Raw bytes: a chunk can end inside a multi-byte character, so only a
+        // complete event block is decoded.
+        let mut buffer: Vec<u8> = Vec::new();
         let mut events = Vec::new();
         let deadline = tokio::time::Instant::now() + EVENTS_TIMEOUT;
         loop {
@@ -173,9 +240,8 @@ impl Dispatcher {
             if buffer.len() + chunk.len() > MAX_RESPONSE_BYTES {
                 break;
             }
-            buffer.push_str(&String::from_utf8_lossy(&chunk));
-            while let Some(end) = buffer.find("\n\n") {
-                let block: String = buffer.drain(..end + 2).collect();
+            buffer.extend_from_slice(&chunk);
+            while let Some(block) = next_block(&mut buffer) {
                 if let Some(event) = parse_event(&block) {
                     let done = matches!(event.0.as_str(), "page_complete" | "backlog_complete");
                     events.push(event);
@@ -191,6 +257,14 @@ impl Dispatcher {
 
 /// How long a tool waits for an event stream to finish.
 const EVENTS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// Take the first complete event block (up to a blank line) off `buffer`,
+/// decoded. Blocks split across chunks decode whole.
+fn next_block(buffer: &mut Vec<u8>) -> Option<String> {
+    let end = buffer.windows(2).position(|w| w == b"\n\n")?;
+    let block: Vec<u8> = buffer.drain(..end + 2).collect();
+    Some(String::from_utf8_lossy(&block).into_owned())
+}
 
 /// One server-sent event block as `(event, data)`; keep-alive comments and
 /// blocks without data are skipped.
@@ -290,6 +364,19 @@ pub fn query(pairs: &[(&str, Option<&str>)]) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_character_split_across_chunks_decodes_whole() {
+        let event = "data: {\"line\": \"Grüße 🚀\"}\n\n".as_bytes();
+        let split = event.len() - 6; // inside the emoji
+        let mut buffer = event[..split].to_vec();
+        assert_eq!(super::next_block(&mut buffer), None);
+        buffer.extend_from_slice(&event[split..]);
+        let block = super::next_block(&mut buffer).unwrap();
+        let (_, data) = super::parse_event(&block).unwrap();
+        assert_eq!(data["line"], "Grüße 🚀");
+        assert!(buffer.is_empty());
+    }
+
     use super::*;
 
     #[test]

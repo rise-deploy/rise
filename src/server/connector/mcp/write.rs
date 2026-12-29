@@ -17,7 +17,6 @@ use rmcp::schemars::{self, JsonSchema};
 use rmcp::{tool, tool_router, ErrorData};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
-use std::collections::HashMap;
 
 type Parts = axum::http::request::Parts;
 
@@ -158,37 +157,6 @@ impl SecretFormatArg {
         serde_json::from_value(value)
             .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, format!("Invalid format: {e}")))
     }
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct CreateServiceAccountArgs {
-    /// Project name.
-    pub project: String,
-    /// OIDC issuer of the CI system's tokens, e.g.
-    /// `https://token.actions.githubusercontent.com` or `https://gitlab.com`.
-    pub issuer_url: String,
-    /// Claims a token must carry, e.g. `{"repository": "org/repo"}`. Must
-    /// include `aud` and at least one other claim.
-    pub claims: HashMap<String, String>,
-    /// Environments it may deploy to; all when absent.
-    #[serde(default)]
-    pub allowed_environments: Option<Vec<String>>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct UpdateServiceAccountArgs {
-    /// Project name.
-    pub project: String,
-    /// The service account's email (or ID), as `list_service_accounts` shows.
-    pub service_account: String,
-    #[serde(default)]
-    pub issuer_url: Option<String>,
-    /// Replaces the required claims.
-    #[serde(default)]
-    pub claims: Option<HashMap<String, String>>,
-    /// Replaces the allowed environments; an empty list allows all.
-    #[serde(default)]
-    pub allowed_environments: Option<Vec<String>>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -502,80 +470,6 @@ impl RiseMcp {
     }
 
     #[tool(
-        description = "Create a service account: lets a CI system (GitHub Actions, GitLab CI, \
-                       ...) deploy the project with its own OIDC tokens, no stored secret.",
-        annotations(
-            read_only_hint = false,
-            destructive_hint = false,
-            idempotent_hint = false,
-            open_world_hint = false
-        )
-    )]
-    async fn create_service_account(
-        &self,
-        Extension(parts): Extension<Parts>,
-        Parameters(args): Parameters<CreateServiceAccountArgs>,
-    ) -> Result<CallToolResult, ErrorData> {
-        let principal = principal(&parts)?;
-        let result = async {
-            let project = segment("project", &args.project)?;
-            self.dispatcher
-                .call(
-                    &principal,
-                    Method::POST,
-                    &format!("/projects/{project}/service-accounts"),
-                    Some(json!({
-                        "issuer_url": args.issuer_url,
-                        "claims": args.claims,
-                        "allowed_environments": args.allowed_environments,
-                    })),
-                )
-                .await
-        }
-        .await;
-        respond(result)
-    }
-
-    #[tool(
-        description = "Change a service account's issuer, required claims or allowed environments.",
-        annotations(
-            read_only_hint = false,
-            destructive_hint = false,
-            idempotent_hint = true,
-            open_world_hint = false
-        )
-    )]
-    async fn update_service_account(
-        &self,
-        Extension(parts): Extension<Parts>,
-        Parameters(args): Parameters<UpdateServiceAccountArgs>,
-    ) -> Result<CallToolResult, ErrorData> {
-        let principal = principal(&parts)?;
-        let result = async {
-            let path = self
-                .service_account_path(&principal, &args.project, &args.service_account)
-                .await?;
-            let allowed = args.allowed_environments.map(|environments| {
-                if environments.is_empty() {
-                    Value::Null
-                } else {
-                    json!(environments)
-                }
-            });
-            let body = compact(&[
-                ("issuer_url", args.issuer_url.map(Value::from)),
-                ("claims", args.claims.map(|c| json!(c))),
-                ("allowed_environments", allowed),
-            ]);
-            self.dispatcher
-                .call(&principal, Method::PUT, &path, Some(body))
-                .await
-        }
-        .await;
-        respond(result)
-    }
-
-    #[tool(
         description = "Delete a service account. CI pipelines using it can no longer deploy.",
         annotations(
             read_only_hint = false,
@@ -592,6 +486,7 @@ impl RiseMcp {
         let principal = principal(&parts)?;
         let result = async {
             let path = self
+                .dispatcher
                 .service_account_path(&principal, &args.project, &args.service_account)
                 .await?;
             self.dispatcher
@@ -899,37 +794,5 @@ impl RiseMcp {
             StatusCode::CONFLICT,
             "the connection's access changed concurrently",
         ))
-    }
-
-    /// The path of a service account named by email or ID.
-    async fn service_account_path(
-        &self,
-        principal: &ConnectorPrincipal,
-        project: &str,
-        service_account: &str,
-    ) -> Result<String, ApiError> {
-        let project = segment("project", project)?;
-        let base = format!("/projects/{project}/service-accounts");
-        let listed = self.dispatcher.get(principal, &base).await?;
-        let accounts = listed
-            .get("service_accounts")
-            .unwrap_or(&listed)
-            .as_array()
-            .cloned()
-            .unwrap_or_default();
-        let id = accounts
-            .iter()
-            .find(|sa| {
-                sa.get("email").and_then(Value::as_str) == Some(service_account)
-                    || sa.get("id").and_then(Value::as_str) == Some(service_account)
-            })
-            .and_then(|sa| sa.get("id").and_then(Value::as_str))
-            .ok_or_else(|| {
-                ApiError::new(
-                    StatusCode::NOT_FOUND,
-                    format!("Service account '{service_account}' not found in '{project}'"),
-                )
-            })?;
-        Ok(format!("{base}/{}", segment("service account ID", id)?))
     }
 }

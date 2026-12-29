@@ -166,9 +166,14 @@ pub struct UpdateProjectRequest {
     pub access_class: Option<String>,
     pub status: Option<ProjectStatus>,
     pub owner: Option<ProjectOwner>,
-    pub app_users: Option<Vec<String>>,     // User emails or IDs
-    pub app_teams: Option<Vec<String>>,     // Team names or IDs
-    pub source_url: Option<Option<String>>, // URL to where the project code lives (None = don't update, Some(None) = clear)
+    pub app_users: Option<Vec<String>>, // User emails or IDs
+    pub app_teams: Option<Vec<String>>, // Team names or IDs
+    /// URL to where the project code lives: absent leaves it, `null` clears it.
+    #[serde(
+        default,
+        deserialize_with = "crate::server::environments::models::deserialize_double_option"
+    )]
+    pub source_url: Option<Option<String>>,
 }
 
 #[derive(Debug, Deserialize, Serialize, Clone)]
@@ -222,4 +227,20 @@ pub struct PlatformConstraintsInfo {
 pub struct GetProjectParams {
     #[serde(default)]
     pub by_id: bool,
+}
+
+#[cfg(test)]
+mod update_request_tests {
+    use super::UpdateProjectRequest;
+
+    #[test]
+    fn source_url_distinguishes_absent_null_and_value() {
+        let parse = |json: &str| serde_json::from_str::<UpdateProjectRequest>(json).unwrap();
+        assert_eq!(parse("{}").source_url, None);
+        assert_eq!(parse(r#"{"source_url": null}"#).source_url, Some(None));
+        assert_eq!(
+            parse(r#"{"source_url": "https://example.com/x"}"#).source_url,
+            Some(Some("https://example.com/x".to_string()))
+        );
+    }
 }

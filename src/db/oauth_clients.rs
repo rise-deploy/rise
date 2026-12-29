@@ -53,10 +53,19 @@ pub async fn find_and_touch(pool: &PgPool, client_id: &str) -> Result<Option<OAu
     Ok(client)
 }
 
-/// Delete registrations unused since `cutoff`, returning how many went.
+/// Delete registrations that haven't authorized since `cutoff` and hold no
+/// grant (a client with a live grant refreshes without authorizing again),
+/// returning how many went.
 pub async fn delete_unused_since(pool: &PgPool, cutoff: DateTime<Utc>) -> Result<u64> {
-    let result = sqlx::query!("DELETE FROM oauth_clients WHERE last_used_at < $1", cutoff)
-        .execute(pool)
-        .await?;
+    let result = sqlx::query!(
+        r#"
+        DELETE FROM oauth_clients c
+        WHERE c.last_used_at < $1
+          AND NOT EXISTS (SELECT 1 FROM connector_grants g WHERE g.client_id = c.client_id)
+        "#,
+        cutoff
+    )
+    .execute(pool)
+    .await?;
     Ok(result.rows_affected())
 }

@@ -60,7 +60,7 @@ pub async fn find(pool: &PgPool, id: Uuid) -> Result<Option<Confirmation>> {
     Ok(confirmation)
 }
 
-/// Settle a pending confirmation as `confirmed` (claimed for carrying out) or
+/// Settle a pending confirmation as `executing` (claimed for carrying out) or
 /// `denied`. `Ok(false)` if it was no longer pending, so it is acted on at most
 /// once.
 pub async fn settle(pool: &PgPool, id: Uuid, status: &str) -> Result<bool> {
@@ -77,13 +77,13 @@ pub async fn settle(pool: &PgPool, id: Uuid, status: &str) -> Result<bool> {
     Ok(result.rows_affected() == 1)
 }
 
-/// Record how a claimed confirmation turned out: `confirmed` or `failed`,
-/// with a message for the agent.
+/// Record how an `executing` confirmation turned out: `confirmed` (done) or
+/// `failed`, with a message for the agent.
 pub async fn record_outcome(pool: &PgPool, id: Uuid, status: &str, outcome: &str) -> Result<()> {
     sqlx::query!(
         r#"
         UPDATE connector_confirmations SET status = $2, outcome = $3
-        WHERE id = $1 AND status = 'confirmed'
+        WHERE id = $1 AND status = 'executing'
         "#,
         id,
         status,

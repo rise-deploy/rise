@@ -9,12 +9,13 @@
 
 use super::consent::ApprovedGrant;
 use super::grants::is_expired;
-use super::{hash_secret, no_store, pkce_matches, random_secret, OAuthError, RATE_LIMIT_KEY};
+use super::{hash_secret, no_store, pkce_matches, random_secret, OAuthError};
 use crate::db::connector_authorizations;
 use crate::db::connector_grants::{self, ConnectorGrant, NewConnectorGrant, RefreshOutcome};
 use crate::server::auth::user_identity::SessionRejection;
 use crate::server::client_ip::ClientIp;
 use crate::server::connector::resource_url;
+use crate::server::rate_limit::ConnectorEndpoint;
 use crate::server::state::AppState;
 use axum::extract::rejection::FormRejection;
 use axum::extract::State;
@@ -49,8 +50,9 @@ struct TokenResponse {
 /// it is over.
 async fn rate_limit(state: &AppState, client_ip: &ClientIp) -> Result<(), u64> {
     state
-        .oauth_rate_limiter
-        .increment_and_check(&client_ip.rate_limit_key(), None, RATE_LIMIT_KEY)
+        .connector
+        .rate_limiter
+        .hit(ConnectorEndpoint::Token, &client_ip.rate_limit_key())
         .await
         .inspect_err(|_| tracing::warn!(ip = %client_ip, "Connector token endpoint rate limited"))
 }
@@ -185,10 +187,13 @@ async fn refresh(state: &AppState, request: &TokenRequest) -> Result<Response, O
         return Err(OAuthError::invalid_request("refresh_token is required"));
     };
     let successor = random_secret();
+    let idle_cutoff = chrono::Utc::now()
+        - chrono::Duration::days(i64::from(state.mcp_settings.grant_idle_expiry_days));
     let outcome = connector_grants::rotate_refresh_token(
         &state.db_pool,
         &hash_secret(refresh_token),
         &hash_secret(&successor),
+        idle_cutoff,
     )
     .await
     .map_err(|e| {
@@ -202,6 +207,12 @@ async fn refresh(state: &AppState, request: &TokenRequest) -> Result<Response, O
             revoke_grant(state, grant_id).await;
             return Err(OAuthError::invalid_grant(
                 "The refresh token was already used",
+            ));
+        }
+        RefreshOutcome::Expired(grant_id) => {
+            revoke_grant(state, grant_id).await;
+            return Err(OAuthError::invalid_grant(
+                "The grant has expired; connect again",
             ));
         }
         RefreshOutcome::Unknown => {

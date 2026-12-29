@@ -442,7 +442,7 @@ async fn a_connector_may_not_be_granted_deploy(pool: PgPool) {
         )
         .await;
     let location = headers[header::LOCATION].to_str().unwrap();
-    assert!(location.starts_with("/connect?error="), "{location}");
+    assert_eq!(location, "/connect?error=unregistered_redirect");
 
     let (_, headers, _) = harness
         .get(
@@ -986,4 +986,115 @@ async fn declining_in_the_client_denies_the_confirmation(pool: PgPool) {
     .await
     .unwrap()
     .is_none());
+}
+
+#[sqlx::test]
+async fn an_idle_grant_is_not_revived_by_a_refresh(pool: PgPool) {
+    let (harness, fixture) = harness(pool).await;
+    let tokens = connect(&harness, json!({"access": {"kind": "full"}})).await;
+    let refresh_token = tokens["refresh_token"].as_str().unwrap();
+    let idle_days = fixture.state.mcp_settings.grant_idle_expiry_days;
+    sqlx::query("UPDATE connector_grants SET last_used_at = NOW() - make_interval(days => $1)")
+        .bind(idle_days as i32 + 1)
+        .execute(&fixture.state.db_pool)
+        .await
+        .unwrap();
+
+    let (status, body) = harness
+        .post_form(
+            "/oauth/token",
+            &[
+                ("grant_type", "refresh_token"),
+                ("refresh_token", refresh_token),
+            ],
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"], json!("invalid_grant"));
+    let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM connector_grants")
+        .fetch_one(&fixture.state.db_pool)
+        .await
+        .unwrap();
+    assert_eq!(left, 0, "the expired grant is revoked");
+}
+
+#[sqlx::test]
+async fn registered_clients_with_a_grant_outlive_the_cleanup(pool: PgPool) {
+    let (harness, fixture) = harness(pool).await;
+    connect(&harness, json!({"access": {"kind": "full"}})).await;
+    let pool = &fixture.state.db_pool;
+    let later = chrono::Utc::now() + chrono::Duration::days(1);
+    // It authorized only once, but its grant is live: kept.
+    assert_eq!(
+        crate::db::oauth_clients::delete_unused_since(pool, later)
+            .await
+            .unwrap(),
+        0
+    );
+    sqlx::query("DELETE FROM connector_grants")
+        .execute(pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        crate::db::oauth_clients::delete_unused_since(pool, later)
+            .await
+            .unwrap(),
+        1
+    );
+}
+
+#[sqlx::test]
+async fn service_accounts_change_only_once_the_user_confirms(pool: PgPool) {
+    let (harness, _fixture) = harness(pool).await;
+    let tokens = connect(
+        &harness,
+        json!({"access": {"kind": "restricted", "grants": [{"project": "demo", "preset": "manage"}]}}),
+    )
+    .await;
+    let token = tokens["access_token"].as_str().unwrap();
+    let (_, body) = harness
+        .call_tool(
+            token,
+            "create_service_account",
+            json!({
+                "project": "demo",
+                "issuer_url": "https://token.actions.githubusercontent.com",
+                "claims": {"aud": "https://rise.example.com", "repository": "acme/app"},
+            }),
+        )
+        .await;
+    let (id, _) = pending_confirmation(&body);
+    let (status, _, view) = harness
+        .get(
+            &format!("/api/v1/connector/confirmations/{id}"),
+            &harness.session,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{view}");
+    assert_eq!(view["action"]["kind"], json!("create_service_account"));
+    assert_eq!(view["action"]["claims"]["repository"], json!("acme/app"));
+
+    // Confirmed, the request passes the connector's scope and reaches the
+    // handler, whose issuer check (no network here) decides.
+    let (status, _, decided) = harness
+        .post_json(
+            &format!("/api/v1/connector/confirmations/{id}/confirm"),
+            &harness.session,
+            json!({}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{decided}");
+    let (_, body) = harness
+        .call_tool(
+            token,
+            "get_confirmation_status",
+            json!({"confirmation_id": id}),
+        )
+        .await;
+    let outcome = body["result"]["structuredContent"]["outcome"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    assert!(!outcome.contains("does not cover"), "{body}");
+    assert!(!outcome.contains("confirms it in the browser"), "{body}");
 }
