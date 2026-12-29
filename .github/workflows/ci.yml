@@ -415,6 +415,11 @@ jobs:
     # using architecture-specific SHA tags, so building before the tests finish
     # is safe. The package-image job combines those images into the public
     # multi-platform tags before the chart and e2e jobs consume them.
+    #
+    # Layers are cached in the GitHub Actions cache, one scope per image because
+    # each export replaces its scope. Only develop writes: the 10 GB limit is
+    # shared with every other cache in the repository, and PRs and tags can read
+    # develop's entries.
     needs:
       - prepare
     timeout-minutes: 60
@@ -435,10 +440,8 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v6
 
-      - name: Set up Blacksmith Docker builder
-        uses: useblacksmith/setup-docker-builder@v2
-        with:
-          cache-key: rise-images-${{ matrix.arch }}
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
 
       - name: Log in to GHCR
         if: needs.prepare.outputs.should_publish == 'true'
@@ -449,7 +452,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Build and optionally push image
-        uses: useblacksmith/build-push-action@v2
+        uses: docker/build-push-action@v7
         with:
           context: .
           file: ./Dockerfile
@@ -458,9 +461,11 @@ jobs:
           tags: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:sha-${{ needs.prepare.outputs.short_sha }}-${{ matrix.arch }}
           platforms: ${{ matrix.platform }}
           provenance: false
+          cache-from: type=gha,scope=rise-${{ matrix.arch }}
+          cache-to: ${{ github.ref == 'refs/heads/develop' && format('type=gha,mode=max,ignore-error=true,scope=rise-{0}', matrix.arch) || '' }}
 
       - name: Build and optionally push builder image
-        uses: useblacksmith/build-push-action@v2
+        uses: docker/build-push-action@v7
         with:
           context: .
           file: ./Dockerfile
@@ -469,9 +474,11 @@ jobs:
           tags: ${{ env.REGISTRY }}/${{ env.BUILDER_IMAGE_NAME }}:sha-${{ needs.prepare.outputs.short_sha }}-${{ matrix.arch }}
           platforms: ${{ matrix.platform }}
           provenance: false
+          cache-from: type=gha,scope=rise-builder-${{ matrix.arch }}
+          cache-to: ${{ github.ref == 'refs/heads/develop' && format('type=gha,mode=max,ignore-error=true,scope=rise-builder-{0}', matrix.arch) || '' }}
 
       - name: Build and optionally push CLI image
-        uses: useblacksmith/build-push-action@v2
+        uses: docker/build-push-action@v7
         with:
           context: .
           file: ./Dockerfile
@@ -480,6 +487,8 @@ jobs:
           tags: ${{ env.REGISTRY }}/${{ env.CLI_IMAGE_NAME }}:sha-${{ needs.prepare.outputs.short_sha }}-${{ matrix.arch }}
           platforms: ${{ matrix.platform }}
           provenance: false
+          cache-from: type=gha,scope=rise-cli-${{ matrix.arch }}
+          cache-to: ${{ github.ref == 'refs/heads/develop' && format('type=gha,mode=max,ignore-error=true,scope=rise-cli-{0}', matrix.arch) || '' }}
 
   package-image:
     name: Build / Image manifest
