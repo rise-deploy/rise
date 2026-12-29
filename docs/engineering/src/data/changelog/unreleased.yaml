@@ -20,6 +20,9 @@ changes:
       and Metacontroller sends it with every call. Calls without the token are
       still checked against live Metacontroller pod IPs. The chart grants Rise
       `create` on Secrets in the release namespace and `get` on the token Secret.
+      To manage the token yourself, name your Secret in
+      `metacontroller.webhookToken.existingSecret`; Rise then only reads it and
+      does not get `create`.
     action: |-
       Helm does not upgrade CRDs. If the release was first installed with Rise
       0.22 or earlier, apply the bundled Metacontroller version's CRDs and run

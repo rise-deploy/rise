@@ -1,7 +1,7 @@
 {{- if and .Values.metacontroller.enabled .Values.metacontroller.webhookToken.enabled }}
-# Rise creates the webhook token Secret when it does not exist. `create` cannot
-# be limited to one name, so it covers the release namespace; `get` is limited
-# to the token Secret.
+# Rise reads the webhook token Secret, and creates it unless `existingSecret`
+# names one. `create` cannot be limited to one name, so it covers the release
+# namespace; `get` is limited to the token Secret.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -13,9 +13,11 @@ rules:
   resources: ["secrets"]
   resourceNames: [{{ include "rise.webhookTokenSecretName" . | quote }}]
   verbs: ["get"]
+{{- if not .Values.metacontroller.webhookToken.existingSecret }}
 - apiGroups: [""]
   resources: ["secrets"]
   verbs: ["create"]
+{{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
