@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT id, user_id, subject, rise_uid, identity_uid, client_id, client_name,\n               client_verified, client_host, access, create_projects, cli_login, created_at,\n               last_used_at, absolute_expires_at\n        FROM connector_grants WHERE user_id = $1\n        ORDER BY created_at DESC\n        ",
+  "query": "\n        INSERT INTO connector_grants\n            (user_id, subject, rise_uid, identity_uid, client_id, client_name, client_verified,\n             client_host, authorization_details, create_projects, cli_login, absolute_expires_at)\n        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)\n        RETURNING id, user_id, subject, rise_uid, identity_uid, client_id, client_name,\n                  client_verified, client_host, authorization_details, create_projects, cli_login, created_at,\n                  last_used_at, absolute_expires_at\n        ",
   "describe": {
     "columns": [
       {
@@ -104,12 +104,12 @@
       },
       {
         "ordinal": 9,
-        "name": "access",
+        "name": "authorization_details",
         "type_info": "Jsonb",
         "origin": {
           "Table": {
             "table": "connector_grants",
-            "name": "access"
+            "name": "authorization_details"
           }
         }
       },
@@ -171,7 +171,18 @@
     ],
     "parameters": {
       "Left": [
-        "Uuid"
+        "Uuid",
+        "Text",
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Text",
+        "Bool",
+        "Text",
+        "Jsonb",
+        "Text",
+        "Text",
+        "Timestamptz"
       ]
     },
     "nullable": [
@@ -184,7 +195,7 @@
       false,
       false,
       false,
-      false,
+      true,
       true,
       true,
       false,
@@ -192,5 +203,5 @@
       false
     ]
   },
-  "hash": "c2599ca43954eb37fbc59d2c3ce6671d298572c745d36d30a405ad7f4f507169"
+  "hash": "3917a720077d61a7493d52d18df17ad0cd07a82e956550b0d37fd71b0a167ff0"
 }

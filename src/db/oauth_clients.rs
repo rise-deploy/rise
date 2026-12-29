@@ -12,7 +12,6 @@ pub struct OAuthClient {
     pub redirect_uris: Vec<String>,
     /// `web` or `native`.
     pub application_type: String,
-    pub created_at: DateTime<Utc>,
 }
 
 /// Register a client.
@@ -45,7 +44,7 @@ pub async fn find_and_touch(pool: &PgPool, client_id: &str) -> Result<Option<OAu
         r#"
         UPDATE oauth_clients SET last_used_at = NOW()
         WHERE client_id = $1
-        RETURNING client_id, client_name, redirect_uris, application_type, created_at
+        RETURNING client_id, client_name, redirect_uris, application_type
         "#,
         client_id,
     )

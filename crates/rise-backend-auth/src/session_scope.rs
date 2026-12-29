@@ -756,6 +756,15 @@ impl SessionCeiling {
         Ok(Self { entries })
     }
 
+    /// A ceiling that allows nothing: an MCP connector grant that may only
+    /// create projects, before it has created any (ADR-0007 §4.1). Never on
+    /// a session, whose ceiling is never empty.
+    pub fn nothing() -> Self {
+        Self {
+            entries: Vec::new(),
+        }
+    }
+
     /// Whether the ceiling allows `op` on `target`.
     pub fn allows(&self, op: Operation, target: &Target<'_>) -> bool {
         self.entries.iter().any(|entry| {

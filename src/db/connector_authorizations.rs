@@ -17,7 +17,6 @@ pub struct AuthorizationRequest {
     pub redirect_uri: String,
     pub state: Option<String>,
     pub code_challenge: String,
-    pub resource: String,
     pub requested_access: Option<serde_json::Value>,
     pub approved_user_id: Option<Uuid>,
     pub approved_grant: Option<serde_json::Value>,
@@ -34,7 +33,6 @@ pub struct NewAuthorizationRequest<'a> {
     pub redirect_uri: &'a str,
     pub state: Option<&'a str>,
     pub code_challenge: &'a str,
-    pub resource: &'a str,
     pub requested_access: Option<&'a serde_json::Value>,
     pub expires_at: DateTime<Utc>,
 }
@@ -45,8 +43,8 @@ pub async fn create(pool: &PgPool, new: &NewAuthorizationRequest<'_>) -> Result<
         r#"
         INSERT INTO connector_authorization_requests
             (client_id, client_name, client_verified, client_host, redirect_uri, state,
-             code_challenge, resource, requested_access, expires_at)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+             code_challenge, requested_access, expires_at)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
         RETURNING id
         "#,
         new.client_id,
@@ -56,7 +54,6 @@ pub async fn create(pool: &PgPool, new: &NewAuthorizationRequest<'_>) -> Result<
         new.redirect_uri,
         new.state,
         new.code_challenge,
-        new.resource,
         new.requested_access,
         new.expires_at,
     )
@@ -71,7 +68,7 @@ pub async fn find_pending(pool: &PgPool, id: Uuid) -> Result<Option<Authorizatio
         AuthorizationRequest,
         r#"
         SELECT id, client_id, client_name, client_verified, client_host, redirect_uri, state,
-               code_challenge, resource, requested_access, approved_user_id, approved_grant,
+               code_challenge, requested_access, approved_user_id, approved_grant,
                created_at, expires_at
         FROM connector_authorization_requests
         WHERE id = $1 AND status = 'pending' AND expires_at > NOW()
@@ -135,7 +132,7 @@ pub async fn consume_code(pool: &PgPool, code_hash: &[u8]) -> Result<Option<Auth
         DELETE FROM connector_authorization_requests
         WHERE code_hash = $1 AND status = 'approved' AND expires_at > NOW()
         RETURNING id, client_id, client_name, client_verified, client_host, redirect_uri, state,
-                  code_challenge, resource, requested_access, approved_user_id, approved_grant,
+                  code_challenge, requested_access, approved_user_id, approved_grant,
                created_at, expires_at
         "#,
         code_hash,

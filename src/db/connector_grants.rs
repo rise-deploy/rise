@@ -17,8 +17,8 @@ pub struct ConnectorGrant {
     pub client_name: String,
     pub client_verified: bool,
     pub client_host: String,
-    /// An ADR-0006 access request.
-    pub access: serde_json::Value,
+    /// The ceiling, as ADR-0006 `authorization_details`; `None` is full access.
+    pub authorization_details: Option<serde_json::Value>,
     pub create_projects: Option<String>,
     pub cli_login: Option<String>,
     pub created_at: DateTime<Utc>,
@@ -36,7 +36,7 @@ pub struct NewConnectorGrant<'a> {
     pub client_name: &'a str,
     pub client_verified: bool,
     pub client_host: &'a str,
-    pub access: &'a serde_json::Value,
+    pub authorization_details: Option<&'a serde_json::Value>,
     pub create_projects: Option<&'a str>,
     pub cli_login: Option<&'a str>,
     pub absolute_expires_at: DateTime<Utc>,
@@ -54,10 +54,10 @@ pub async fn create_with_refresh_token(
         r#"
         INSERT INTO connector_grants
             (user_id, subject, rise_uid, identity_uid, client_id, client_name, client_verified,
-             client_host, access, create_projects, cli_login, absolute_expires_at)
+             client_host, authorization_details, create_projects, cli_login, absolute_expires_at)
         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
         RETURNING id, user_id, subject, rise_uid, identity_uid, client_id, client_name,
-                  client_verified, client_host, access, create_projects, cli_login, created_at,
+                  client_verified, client_host, authorization_details, create_projects, cli_login, created_at,
                   last_used_at, absolute_expires_at
         "#,
         new.user_id,
@@ -68,7 +68,7 @@ pub async fn create_with_refresh_token(
         new.client_name,
         new.client_verified,
         new.client_host,
-        new.access,
+        new.authorization_details,
         new.create_projects,
         new.cli_login,
         new.absolute_expires_at,
@@ -92,7 +92,7 @@ pub async fn find(pool: &PgPool, id: Uuid) -> Result<Option<ConnectorGrant>> {
         ConnectorGrant,
         r#"
         SELECT id, user_id, subject, rise_uid, identity_uid, client_id, client_name,
-               client_verified, client_host, access, create_projects, cli_login, created_at,
+               client_verified, client_host, authorization_details, create_projects, cli_login, created_at,
                last_used_at, absolute_expires_at
         FROM connector_grants WHERE id = $1
         "#,
@@ -109,7 +109,7 @@ pub async fn list_for_user(pool: &PgPool, user_id: Uuid) -> Result<Vec<Connector
         ConnectorGrant,
         r#"
         SELECT id, user_id, subject, rise_uid, identity_uid, client_id, client_name,
-               client_verified, client_host, access, create_projects, cli_login, created_at,
+               client_verified, client_host, authorization_details, create_projects, cli_login, created_at,
                last_used_at, absolute_expires_at
         FROM connector_grants WHERE user_id = $1
         ORDER BY created_at DESC
@@ -143,24 +143,39 @@ pub async fn delete(pool: &PgPool, id: Uuid) -> Result<bool> {
     Ok(result.rows_affected() == 1)
 }
 
-/// Replace a grant's access if it still equals `expected`, so two concurrent
-/// updates can't drop each other's change. `Ok(false)` means the access
-/// changed (or the grant is gone) and the caller should re-read and retry.
-pub async fn replace_access_if_unchanged(
+/// Replace a restricted grant's ceiling if it still equals `expected`, so two
+/// concurrent updates can't drop each other's change. `Ok(false)` means the
+/// ceiling changed (or the grant is gone) and the caller should re-read and
+/// retry.
+pub async fn replace_details_if_unchanged(
     pool: &PgPool,
     id: Uuid,
     expected: &serde_json::Value,
-    access: &serde_json::Value,
+    details: &serde_json::Value,
 ) -> Result<bool> {
     let result = sqlx::query!(
-        "UPDATE connector_grants SET access = $3 WHERE id = $1 AND access = $2",
+        r#"
+        UPDATE connector_grants SET authorization_details = $3
+        WHERE id = $1 AND authorization_details = $2
+        "#,
         id,
         expected,
-        access,
+        details,
     )
     .execute(pool)
     .await?;
     Ok(result.rows_affected() == 1)
+}
+
+/// The grant a refresh token belongs to, rotated or not.
+pub async fn find_by_refresh_token(pool: &PgPool, token_hash: &[u8]) -> Result<Option<Uuid>> {
+    let grant_id = sqlx::query_scalar!(
+        "SELECT grant_id FROM connector_refresh_tokens WHERE token_hash = $1",
+        token_hash,
+    )
+    .fetch_optional(pool)
+    .await?;
+    Ok(grant_id)
 }
 
 /// What presenting a refresh token amounted to.

@@ -496,7 +496,7 @@ impl<'a> DeviceFlow<'a> {
 /// Whether this session may approve a device login right now: only a browser
 /// session signed in recently may. A CLI session never may, or it could keep
 /// minting its own successors without going back to the IdP.
-fn approving_session(details: Option<&SessionDetails>) -> Option<&SessionDetails> {
+pub(crate) fn approving_session(details: Option<&SessionDetails>) -> Option<&SessionDetails> {
     let details = details?;
     if details.client != Some(SessionClient::Browser) {
         return None;

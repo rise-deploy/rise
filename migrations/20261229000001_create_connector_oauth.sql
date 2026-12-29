@@ -38,9 +38,9 @@ CREATE TABLE connector_grants (
     -- from its own host) rather than self-asserted at registration.
     client_verified BOOLEAN NOT NULL,
     client_host TEXT NOT NULL,
-    -- The approved access, as an ADR-0006 access request (`{"kind": "full"}` or
-    -- restricted grants). Grows when the connector creates a project.
-    access JSONB NOT NULL,
+    -- The approved ceiling as ADR-0006 `authorization_details`; NULL is full
+    -- access. Grows when the connector creates a project.
+    authorization_details JSONB,
     -- The preset the connector receives on projects it creates; NULL means it
     -- may not create projects.
     create_projects TEXT,
@@ -68,7 +68,6 @@ CREATE TABLE connector_authorization_requests (
     redirect_uri TEXT NOT NULL,
     state TEXT,
     code_challenge TEXT NOT NULL,
-    resource TEXT NOT NULL,
     -- An optional ADR-0006 access request the client proposed.
     requested_access JSONB,
     status TEXT NOT NULL DEFAULT 'pending'

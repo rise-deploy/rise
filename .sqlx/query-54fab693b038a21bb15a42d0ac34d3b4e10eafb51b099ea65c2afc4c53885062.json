@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        UPDATE connector_grants SET authorization_details = $3\n        WHERE id = $1 AND authorization_details = $2\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Jsonb",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "54fab693b038a21bb15a42d0ac34d3b4e10eafb51b099ea65c2afc4c53885062"
+}

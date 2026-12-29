@@ -1,0 +1,408 @@
+//! The connector end to end over the real router: discovery, registration,
+//! authorization, consent, tokens, tool calls, refresh rotation and reuse.
+
+use crate::server::auth::browser_flow_tests::{fixture, rise_ui_session_headers};
+use crate::server::settings::McpSettings;
+use axum::body::Body;
+use axum::http::{header, HeaderMap, Method, Request, StatusCode};
+use axum::Router;
+use base64::Engine;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use sqlx::PgPool;
+use std::sync::Arc;
+use tower::ServiceExt;
+
+const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+
+struct Harness {
+    app: Router,
+    session: HeaderMap,
+}
+
+impl Harness {
+    async fn send(&self, request: Request<Body>) -> (StatusCode, HeaderMap, Value) {
+        let response = self.app.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let headers = response.headers().clone();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body = serde_json::from_slice(&bytes)
+            .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into()));
+        (status, headers, body)
+    }
+
+    async fn get(&self, uri: &str, headers: &HeaderMap) -> (StatusCode, HeaderMap, Value) {
+        let mut request = Request::builder().uri(uri).body(Body::empty()).unwrap();
+        request.headers_mut().extend(headers.clone());
+        self.send(request).await
+    }
+
+    async fn post_json(
+        &self,
+        uri: &str,
+        headers: &HeaderMap,
+        body: Value,
+    ) -> (StatusCode, HeaderMap, Value) {
+        let mut request = Request::builder()
+            .method(Method::POST)
+            .uri(uri)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        request.headers_mut().extend(headers.clone());
+        self.send(request).await
+    }
+
+    async fn post_form(&self, uri: &str, pairs: &[(&str, &str)]) -> (StatusCode, Value) {
+        let body = url::form_urlencoded::Serializer::new(String::new())
+            .extend_pairs(pairs)
+            .finish();
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri(uri)
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from(body))
+            .unwrap();
+        let (status, _, body) = self.send(request).await;
+        (status, body)
+    }
+
+    /// A JSON-RPC `tools/call` at `/mcp`.
+    async fn call_tool(&self, token: &str, name: &str, arguments: Value) -> (StatusCode, Value) {
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri("/mcp")
+            .header(header::HOST, "rise.example.com")
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::ACCEPT, "application/json, text/event-stream")
+            .header("mcp-protocol-version", "2025-06-18")
+            .body(Body::from(
+                json!({
+                    "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                    "params": {"name": name, "arguments": arguments}
+                })
+                .to_string(),
+            ))
+            .unwrap();
+        let (status, _, body) = self.send(request).await;
+        (status, body)
+    }
+}
+
+async fn harness(pool: PgPool) -> (Harness, crate::server::auth::browser_flow_tests::Fixture) {
+    let mut fixture = fixture(pool).await;
+    fixture.state.mcp_settings = Arc::new(McpSettings {
+        enabled: true,
+        ..McpSettings::default()
+    });
+    let state = fixture.state.clone();
+    let app = Router::new()
+        .nest("/api/v1", crate::server::api_router(&state))
+        .merge(super::root_routes())
+        .merge(super::mcp_routes(&state))
+        .with_state(state);
+    let session = rise_ui_session_headers(&fixture).await;
+    (Harness { app, session }, fixture)
+}
+
+fn query_value(url: &str, name: &str) -> Option<String> {
+    url::Url::parse(url)
+        .ok()?
+        .query_pairs()
+        .find(|(key, _)| key == name)
+        .map(|(_, value)| value.into_owned())
+}
+
+/// Register a native client, authorize, approve `decision` and redeem the
+/// code: the token response.
+async fn connect(harness: &Harness, decision: Value) -> Value {
+    let (status, _, registration) = harness
+        .post_json(
+            "/oauth/register",
+            &HeaderMap::new(),
+            json!({"client_name": "Test agent", "redirect_uris": ["http://127.0.0.1:4000/cb"]}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{registration}");
+    let client_id = registration["client_id"].as_str().unwrap().to_string();
+
+    let challenge = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .encode(Sha256::digest(VERIFIER.as_bytes()));
+    // A native client's loopback redirect may use another port.
+    let redirect_uri = "http://127.0.0.1:5555/cb";
+    let authorize = format!(
+        "/oauth/authorize?response_type=code&client_id={client_id}&redirect_uri={}&state=xyz\
+         &code_challenge={challenge}&code_challenge_method=S256&resource={}",
+        url::form_urlencoded::byte_serialize(redirect_uri.as_bytes()).collect::<String>(),
+        url::form_urlencoded::byte_serialize(b"https://rise.example.com/mcp").collect::<String>(),
+    );
+    let (status, headers, _) = harness.get(&authorize, &HeaderMap::new()).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let location = headers[header::LOCATION].to_str().unwrap();
+    let request_id = location
+        .strip_prefix("/connect?request=")
+        .unwrap_or_else(|| panic!("unexpected redirect {location}"));
+
+    let (status, _, view) = harness
+        .get(
+            &format!("/api/v1/connector/requests/{request_id}"),
+            &harness.session,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{view}");
+    assert_eq!(view["client"]["verified"], json!(false));
+    assert_eq!(view["client"]["name"], json!("Test agent"));
+    assert_eq!(view["client"]["host"], json!("127.0.0.1"));
+    assert_eq!(view["reauth_required"], json!(false));
+
+    let (status, _, approved) = harness
+        .post_json(
+            &format!("/api/v1/connector/requests/{request_id}/approve"),
+            &harness.session,
+            decision,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{approved}");
+    let back = approved["redirect_url"].as_str().unwrap();
+    assert!(back.starts_with(redirect_uri), "{back}");
+    assert_eq!(query_value(back, "state").as_deref(), Some("xyz"));
+    assert_eq!(
+        query_value(back, "iss").as_deref(),
+        Some("https://rise.example.com")
+    );
+    let code = query_value(back, "code").unwrap();
+
+    let (status, tokens) = harness
+        .post_form(
+            "/oauth/token",
+            &[
+                ("grant_type", "authorization_code"),
+                ("code", &code),
+                ("client_id", &client_id),
+                ("redirect_uri", redirect_uri),
+                ("code_verifier", VERIFIER),
+                ("resource", "https://rise.example.com/mcp"),
+            ],
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{tokens}");
+
+    // The code is single-use.
+    let (status, replay) = harness
+        .post_form(
+            "/oauth/token",
+            &[
+                ("grant_type", "authorization_code"),
+                ("code", &code),
+                ("client_id", &client_id),
+                ("code_verifier", VERIFIER),
+            ],
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(replay["error"], json!("invalid_grant"));
+    tokens
+}
+
+#[sqlx::test]
+async fn discovery_starts_from_mcps_challenge(pool: PgPool) {
+    let (harness, _fixture) = harness(pool).await;
+    let (status, headers, _) = harness.get("/mcp", &HeaderMap::new()).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let challenge = headers[header::WWW_AUTHENTICATE].to_str().unwrap();
+    assert!(challenge.contains(
+        "resource_metadata=\"https://rise.example.com/.well-known/oauth-protected-resource/mcp\""
+    ));
+
+    let (_, _, resource) = harness
+        .get(
+            "/.well-known/oauth-protected-resource/mcp",
+            &HeaderMap::new(),
+        )
+        .await;
+    assert_eq!(resource["resource"], json!("https://rise.example.com/mcp"));
+    assert_eq!(
+        resource["authorization_servers"],
+        json!(["https://rise.example.com"])
+    );
+    let (_, _, server) = harness
+        .get("/.well-known/oauth-authorization-server", &HeaderMap::new())
+        .await;
+    assert_eq!(server["issuer"], json!("https://rise.example.com"));
+    assert_eq!(server["code_challenge_methods_supported"], json!(["S256"]));
+    assert_eq!(server["client_id_metadata_document_supported"], json!(true));
+    assert_eq!(
+        server["registration_endpoint"],
+        json!("https://rise.example.com/oauth/register")
+    );
+}
+
+#[sqlx::test]
+async fn a_connected_client_calls_tools_within_its_grant(pool: PgPool) {
+    let (harness, _fixture) = harness(pool).await;
+    let tokens = connect(
+        &harness,
+        json!({
+            "access": {"kind": "restricted", "grants": [{"project": "demo", "preset": "manage"}]},
+            "create_projects": "manage",
+        }),
+    )
+    .await;
+    let access_token = tokens["access_token"].as_str().unwrap();
+    assert_eq!(tokens["token_type"], json!("Bearer"));
+
+    let (status, body) = harness
+        .call_tool(access_token, "list_projects", json!({}))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let result = &body["result"];
+    assert_ne!(result["isError"], json!(true), "{body}");
+    let projects = result["structuredContent"]["items"].as_array().unwrap();
+    assert!(
+        projects.iter().any(|p| p["name"] == json!("demo")),
+        "{body}"
+    );
+
+    let (_, body) = harness.call_tool(access_token, "whoami", json!({})).await;
+    let whoami = &body["result"]["structuredContent"];
+    assert_eq!(whoami["email"], json!("member@example.com"), "{body}");
+    assert_eq!(whoami["may_create_projects"], json!(true));
+
+    // A name that would step out of the route is refused before dispatch.
+    let (_, body) = harness
+        .call_tool(access_token, "get_project", json!({"project": "../teams"}))
+        .await;
+    assert_eq!(body["result"]["isError"], json!(true), "{body}");
+
+    // The connector token is no API credential.
+    let mut bearer = HeaderMap::new();
+    bearer.insert(
+        header::AUTHORIZATION,
+        format!("Bearer {access_token}").parse().unwrap(),
+    );
+    let (status, _, _) = harness.get("/api/v1/projects", &bearer).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+#[sqlx::test]
+async fn a_restricted_connector_is_refused_outside_its_grant(pool: PgPool) {
+    let (harness, _fixture) = harness(pool).await;
+    let tokens = connect(
+        &harness,
+        json!({"access": {"kind": "restricted", "grants": [{"project": "demo", "preset": "read"}]}}),
+    )
+    .await;
+    let access_token = tokens["access_token"].as_str().unwrap();
+    // No project creation granted: teams stay out of reach.
+    let (_, body) = harness
+        .call_tool(access_token, "list_teams", json!({}))
+        .await;
+    assert_eq!(body["result"]["isError"], json!(true), "{body}");
+    let message = body["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(message.contains("connector"), "{message}");
+}
+
+#[sqlx::test]
+async fn refresh_rotates_and_reuse_ends_the_grant(pool: PgPool) {
+    let (harness, _fixture) = harness(pool).await;
+    let tokens = connect(&harness, json!({"access": {"kind": "full"}})).await;
+    let first = tokens["refresh_token"].as_str().unwrap();
+
+    let (status, rotated) = harness
+        .post_form(
+            "/oauth/token",
+            &[("grant_type", "refresh_token"), ("refresh_token", first)],
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{rotated}");
+    let access_token = rotated["access_token"].as_str().unwrap();
+    assert_ne!(rotated["refresh_token"].as_str().unwrap(), first);
+    let (status, body) = harness
+        .call_tool(access_token, "list_projects", json!({}))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // Presenting the rotated token again means it leaked: the grant ends.
+    let (status, reused) = harness
+        .post_form(
+            "/oauth/token",
+            &[("grant_type", "refresh_token"), ("refresh_token", first)],
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(reused["error"], json!("invalid_grant"));
+    let (status, _) = harness
+        .call_tool(access_token, "list_projects", json!({}))
+        .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+#[sqlx::test]
+async fn a_connector_may_not_be_granted_deploy(pool: PgPool) {
+    let (harness, _fixture) = harness(pool).await;
+    let (status, _, registration) = harness
+        .post_json(
+            "/oauth/register",
+            &HeaderMap::new(),
+            json!({"redirect_uris": ["https://agent.example/cb"]}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let client_id = registration["client_id"].as_str().unwrap();
+    let challenge = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .encode(Sha256::digest(VERIFIER.as_bytes()));
+
+    // Without PKCE the client is told so on its own redirect URI.
+    let (_, headers, _) = harness
+        .get(
+            &format!(
+                "/oauth/authorize?response_type=code&client_id={client_id}\
+                 &redirect_uri=https%3A%2F%2Fagent.example%2Fcb&resource=https%3A%2F%2Frise.example.com%2Fmcp"
+            ),
+            &HeaderMap::new(),
+        )
+        .await;
+    let location = headers[header::LOCATION].to_str().unwrap();
+    assert!(
+        location.starts_with("https://agent.example/cb?error=invalid_request"),
+        "{location}"
+    );
+
+    // An unregistered redirect is never followed.
+    let (_, headers, _) = harness
+        .get(
+            &format!(
+                "/oauth/authorize?response_type=code&client_id={client_id}\
+                 &redirect_uri=https%3A%2F%2Fevil.example%2Fcb&code_challenge={challenge}\
+                 &code_challenge_method=S256&resource=https%3A%2F%2Frise.example.com%2Fmcp"
+            ),
+            &HeaderMap::new(),
+        )
+        .await;
+    let location = headers[header::LOCATION].to_str().unwrap();
+    assert!(location.starts_with("/connect?error="), "{location}");
+
+    let (_, headers, _) = harness
+        .get(
+            &format!(
+                "/oauth/authorize?response_type=code&client_id={client_id}\
+                 &redirect_uri=https%3A%2F%2Fagent.example%2Fcb&code_challenge={challenge}\
+                 &code_challenge_method=S256&resource=https%3A%2F%2Frise.example.com%2Fmcp"
+            ),
+            &HeaderMap::new(),
+        )
+        .await;
+    let location = headers[header::LOCATION].to_str().unwrap();
+    let request_id = location.strip_prefix("/connect?request=").unwrap();
+    let (status, _, _) = harness
+        .post_json(
+            &format!("/api/v1/connector/requests/{request_id}/approve"),
+            &harness.session,
+            json!({"access": {"kind": "restricted", "grants": [{"project": "demo", "preset": "deploy"}]}}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}

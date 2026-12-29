@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        INSERT INTO connector_authorization_requests\n            (client_id, client_name, client_verified, client_host, redirect_uri, state,\n             code_challenge, resource, requested_access, expires_at)\n        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)\n        RETURNING id\n        ",
+  "query": "\n        INSERT INTO connector_authorization_requests\n            (client_id, client_name, client_verified, client_host, redirect_uri, state,\n             code_challenge, requested_access, expires_at)\n        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)\n        RETURNING id\n        ",
   "describe": {
     "columns": [
       {
@@ -24,7 +24,6 @@
         "Text",
         "Text",
         "Text",
-        "Text",
         "Jsonb",
         "Timestamptz"
       ]
@@ -33,5 +32,5 @@
       false
     ]
   },
-  "hash": "f5fd8a98d8826f620df1113ebae49575c5500291a71c2552b0bc2449d10cde4e"
+  "hash": "bf41f2c8500a11e5aad2e671423d5906a681dca074fb1e2fbc414805b6f55e19"
 }

@@ -127,6 +127,8 @@ pub struct AppState {
     pub server_settings: Arc<ServerSettings>,
     /// The MCP connector's settings (ADR-0007).
     pub mcp_settings: Arc<crate::server::settings::McpSettings>,
+    /// Resolved OAuth clients and live connector grants (ADR-0007).
+    pub connector: Arc<crate::server::connector::ConnectorState>,
     pub token_store: Arc<dyn TokenStore>,
     pub cookie_settings: CookieSettings,
     pub public_url: String,
@@ -2198,6 +2200,9 @@ impl AppState {
             auth_settings,
             server_settings,
             mcp_settings: Arc::new(settings.mcp.clone()),
+            connector: Arc::new(crate::server::connector::ConnectorState::new(
+                settings.server.ssrf.clone(),
+            )),
             token_store,
             cookie_settings,
             public_url,

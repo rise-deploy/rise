@@ -12,8 +12,9 @@ use crate::db::{service_accounts, users, User};
 use crate::server::auth::context::{SessionDetails, VerifiedExternalToken};
 use crate::server::auth::cookie_helpers;
 use crate::server::auth::identity::{resolve_identity, ResourcePrincipal};
-use crate::server::auth::session_scope::SessionScope;
+use crate::server::auth::session_scope::{ConnectorScope, SessionScope};
 use crate::server::auth::user_identity::TokenStanding;
+use crate::server::connector::auth::ConnectorPrincipal;
 use crate::server::error::ServerError;
 use crate::server::state::AppState;
 use rise_backend_auth::session_scope::SessionCeiling;
@@ -33,6 +34,53 @@ pub(crate) fn extract_bearer_token(headers: &HeaderMap) -> Option<String> {
 /// Extract Rise JWT from cookie
 fn extract_rise_jwt_from_cookie(headers: &HeaderMap) -> Option<String> {
     cookie_helpers::extract_rise_jwt_cookie(headers)
+}
+
+/// Attach what the typed API needs for a connector request: the grant's User
+/// and identity, a connector [`SessionDetails`], and the grant as the
+/// [`SessionScope`]. The grant was checked live when `/mcp` authenticated.
+fn establish_connector_session(
+    state: &AppState,
+    connector: &ConnectorPrincipal,
+    req: &mut Request,
+) -> Result<(), (StatusCode, String)> {
+    let live = &connector.0;
+    let invalid = |e: &dyn std::fmt::Display| {
+        tracing::error!(grant = %live.grant.id, "Connector grant carries an unreadable ceiling: {e}");
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Connector grant is unreadable".to_string(),
+        )
+    };
+    let ceiling = match &live.grant.authorization_details {
+        None => None,
+        Some(details) => {
+            let details: Vec<serde_json::Value> =
+                serde_json::from_value(details.clone()).map_err(|e| invalid(&e))?;
+            Some(if details.is_empty() {
+                SessionCeiling::nothing()
+            } else {
+                SessionCeiling::parse(&details).map_err(|e| invalid(&e))?
+            })
+        }
+    };
+    let extensions = req.extensions_mut();
+    extensions.insert(live.principal.clone());
+    extensions.insert(SessionDetails {
+        identity_uid: live.grant.identity_uid,
+        name: None,
+        issued_at: live.grant.created_at.timestamp().max(0) as u64,
+        client: Some(rise_backend_auth::SessionClient::Connector),
+    });
+    extensions.insert(SessionScope::connector(
+        ceiling,
+        &state.default_organization_name,
+        ConnectorScope {
+            create_projects: live.grant.create_projects.is_some(),
+        },
+    ));
+    extensions.insert(live.user.clone());
+    Ok(())
 }
 
 /// Minimal JWT claims structure just to peek at the issuer (unvalidated), to
@@ -59,6 +107,14 @@ pub async fn auth_middleware(
         "Auth middleware: validating request to {}",
         req.uri().path()
     );
+
+    // A request the MCP connector dispatches in-process (ADR-0007 §5). The
+    // principal is a request extension, which nothing on the wire can set:
+    // only `/mcp`'s own authentication and the dispatcher put it there.
+    if let Some(connector) = req.extensions().get::<ConnectorPrincipal>().cloned() {
+        establish_connector_session(&state, &connector, &mut req)?;
+        return Ok(next.run(req).await);
+    }
 
     // Try to extract token from cookie first (new primary method)
     let token = if let Some(cookie_token) = extract_rise_jwt_from_cookie(&headers) {

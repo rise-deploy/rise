@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        DELETE FROM connector_authorization_requests\n        WHERE code_hash = $1 AND status = 'approved' AND expires_at > NOW()\n        RETURNING id, client_id, client_name, client_verified, client_host, redirect_uri, state,\n                  code_challenge, resource, requested_access, approved_user_id, approved_grant,\n               created_at, expires_at\n        ",
+  "query": "\n        SELECT id, client_id, client_name, client_verified, client_host, redirect_uri, state,\n               code_challenge, requested_access, approved_user_id, approved_grant,\n               created_at, expires_at\n        FROM connector_authorization_requests\n        WHERE id = $1 AND status = 'pending' AND expires_at > NOW()\n        ",
   "describe": {
     "columns": [
       {
@@ -93,17 +93,6 @@
       },
       {
         "ordinal": 8,
-        "name": "resource",
-        "type_info": "Text",
-        "origin": {
-          "Table": {
-            "table": "connector_authorization_requests",
-            "name": "resource"
-          }
-        }
-      },
-      {
-        "ordinal": 9,
         "name": "requested_access",
         "type_info": "Jsonb",
         "origin": {
@@ -114,7 +103,7 @@
         }
       },
       {
-        "ordinal": 10,
+        "ordinal": 9,
         "name": "approved_user_id",
         "type_info": "Uuid",
         "origin": {
@@ -125,7 +114,7 @@
         }
       },
       {
-        "ordinal": 11,
+        "ordinal": 10,
         "name": "approved_grant",
         "type_info": "Jsonb",
         "origin": {
@@ -136,7 +125,7 @@
         }
       },
       {
-        "ordinal": 12,
+        "ordinal": 11,
         "name": "created_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -147,7 +136,7 @@
         }
       },
       {
-        "ordinal": 13,
+        "ordinal": 12,
         "name": "expires_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -160,7 +149,7 @@
     ],
     "parameters": {
       "Left": [
-        "Bytea"
+        "Uuid"
       ]
     },
     "nullable": [
@@ -172,7 +161,6 @@
       false,
       true,
       false,
-      false,
       true,
       true,
       true,
@@ -180,5 +168,5 @@
       false
     ]
   },
-  "hash": "5e5a2040fc97a41cf15646b88d637fba65241e2fad4e2b7a4bdab80b3450f4e6"
+  "hash": "aecc561d266cda9c585ee215c512cf887d77942df077b65d8880ce816c146e95"
 }

@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        UPDATE oauth_clients SET last_used_at = NOW()\n        WHERE client_id = $1\n        RETURNING client_id, client_name, redirect_uris, application_type, created_at\n        ",
+  "query": "\n        UPDATE oauth_clients SET last_used_at = NOW()\n        WHERE client_id = $1\n        RETURNING client_id, client_name, redirect_uris, application_type\n        ",
   "describe": {
     "columns": [
       {
@@ -46,17 +46,6 @@
             "name": "application_type"
           }
         }
-      },
-      {
-        "ordinal": 4,
-        "name": "created_at",
-        "type_info": "Timestamptz",
-        "origin": {
-          "Table": {
-            "table": "oauth_clients",
-            "name": "created_at"
-          }
-        }
       }
     ],
     "parameters": {
@@ -68,9 +57,8 @@
       false,
       true,
       false,
-      false,
       false
     ]
   },
-  "hash": "450a2eb67e44197785d05cc78158611fabd2769fbd3b8f16521179872e6e481a"
+  "hash": "c7d6ec462b7a6b758af40771b2000fb816da453e62a2d661682289e7a547d08c"
 }

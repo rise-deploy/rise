@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT id, user_id, subject, rise_uid, identity_uid, client_id, client_name,\n               client_verified, client_host, access, create_projects, cli_login, created_at,\n               last_used_at, absolute_expires_at\n        FROM connector_grants WHERE id = $1\n        ",
+  "query": "\n        SELECT id, user_id, subject, rise_uid, identity_uid, client_id, client_name,\n               client_verified, client_host, authorization_details, create_projects, cli_login, created_at,\n               last_used_at, absolute_expires_at\n        FROM connector_grants WHERE user_id = $1\n        ORDER BY created_at DESC\n        ",
   "describe": {
     "columns": [
       {
@@ -104,12 +104,12 @@
       },
       {
         "ordinal": 9,
-        "name": "access",
+        "name": "authorization_details",
         "type_info": "Jsonb",
         "origin": {
           "Table": {
             "table": "connector_grants",
-            "name": "access"
+            "name": "authorization_details"
           }
         }
       },
@@ -184,7 +184,7 @@
       false,
       false,
       false,
-      false,
+      true,
       true,
       true,
       false,
@@ -192,5 +192,5 @@
       false
     ]
   },
-  "hash": "6b39e854bd2953967491a8e980d3ad5ec9d5842a957346272878f46bac685dbb"
+  "hash": "10638e8068fb50b18aa2dfda4ef028f404b906b49a47c220a72764e10c940f2a"
 }
