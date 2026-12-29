@@ -4,6 +4,7 @@
 //! Everything here is mounted only when `mcp.enabled` is set.
 
 pub mod auth;
+pub mod confirm;
 pub mod dispatch;
 pub mod mcp;
 pub mod oauth;
@@ -113,6 +114,12 @@ pub fn platform_routes() -> Router<AppState> {
         .route("/connector/requests/{id}/deny", post(oauth::consent::deny))
         .route("/connector/grants", get(oauth::grants::list))
         .route("/connector/grants/{id}", delete(oauth::grants::revoke))
+        .route("/connector/confirmations/{id}", get(confirm::lookup))
+        .route(
+            "/connector/confirmations/{id}/confirm",
+            post(confirm::confirm),
+        )
+        .route("/connector/confirmations/{id}/deny", post(confirm::deny))
 }
 
 #[cfg(test)]

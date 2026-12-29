@@ -552,3 +552,217 @@ async fn a_connector_creates_and_configures_projects_it_may_manage(pool: PgPool)
         .await;
     assert_eq!(body["result"]["isError"], json!(true), "{body}");
 }
+
+/// The confirmation id and link a confirming tool returned.
+fn pending_confirmation(body: &Value) -> (String, String) {
+    let content = &body["result"]["structuredContent"];
+    assert_eq!(content["status"], json!("pending"), "{body}");
+    let url = content["confirmation_url"].as_str().unwrap();
+    let id = content["confirmation_id"].as_str().unwrap().to_string();
+    assert_eq!(
+        url,
+        format!("https://rise.example.com/connect/confirm/{id}")
+    );
+    (id, url.to_string())
+}
+
+#[sqlx::test]
+async fn secrets_the_model_must_not_see_are_entered_in_the_browser(pool: PgPool) {
+    let (harness, fixture) = harness(pool).await;
+    let tokens = connect(
+        &harness,
+        json!({"access": {"kind": "restricted", "grants": [{"project": "demo", "preset": "manage"}]}}),
+    )
+    .await;
+    let token = tokens["access_token"].as_str().unwrap();
+    let (_, body) = harness
+        .call_tool(
+            token,
+            "request_secret",
+            json!({"project": "demo", "key": "STRIPE_KEY"}),
+        )
+        .await;
+    let (id, _) = pending_confirmation(&body);
+
+    let (_, body) = harness
+        .call_tool(
+            token,
+            "get_confirmation_status",
+            json!({"confirmation_id": id}),
+        )
+        .await;
+    assert_eq!(
+        body["result"]["structuredContent"]["status"],
+        json!("pending")
+    );
+
+    // Without a value, nothing happens.
+    let (status, _, _) = harness
+        .post_json(
+            &format!("/api/v1/connector/confirmations/{id}/confirm"),
+            &harness.session,
+            json!({}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let (status, _, view) = harness
+        .get(
+            &format!("/api/v1/connector/confirmations/{id}"),
+            &harness.session,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{view}");
+    assert_eq!(view["action"]["kind"], json!("secret_input"));
+    assert_eq!(view["reauth_required"], json!(false));
+    let (status, _, confirmed) = harness
+        .post_json(
+            &format!("/api/v1/connector/confirmations/{id}/confirm"),
+            &harness.session,
+            json!({"value": "sk_live_typed_by_the_user"}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{confirmed}");
+
+    let (_, body) = harness
+        .call_tool(
+            token,
+            "get_confirmation_status",
+            json!({"confirmation_id": id}),
+        )
+        .await;
+    assert_eq!(
+        body["result"]["structuredContent"]["status"],
+        json!("confirmed"),
+        "{body}"
+    );
+    assert!(!body.to_string().contains("sk_live"));
+    let project = crate::db::projects::find_by_name(&fixture.state.db_pool, "demo")
+        .await
+        .unwrap()
+        .unwrap();
+    let stored = crate::db::env_vars::get_project_env_var(
+        &fixture.state.db_pool,
+        project.id,
+        "STRIPE_KEY",
+        None,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(stored.is_secret);
+    assert!(!stored.value.contains("sk_live"));
+
+    // Settled once only.
+    let (status, _, _) = harness
+        .post_json(
+            &format!("/api/v1/connector/confirmations/{id}/deny"),
+            &harness.session,
+            json!({}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+}
+
+#[sqlx::test]
+async fn deletes_wait_for_the_user(pool: PgPool) {
+    let (harness, fixture) = harness(pool).await;
+    let tokens = connect(
+        &harness,
+        json!({"access": {"kind": "restricted", "grants": [{"project": "demo", "preset": "manage"}]}}),
+    )
+    .await;
+    let token = tokens["access_token"].as_str().unwrap();
+    let (_, body) = harness
+        .call_tool(token, "delete_project", json!({"project": "demo"}))
+        .await;
+    let (id, _) = pending_confirmation(&body);
+    let (status, _, _) = harness
+        .post_json(
+            &format!("/api/v1/connector/confirmations/{id}/deny"),
+            &harness.session,
+            json!({}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, body) = harness
+        .call_tool(
+            token,
+            "get_confirmation_status",
+            json!({"confirmation_id": id}),
+        )
+        .await;
+    assert_eq!(
+        body["result"]["structuredContent"]["status"],
+        json!("denied")
+    );
+    assert!(
+        crate::db::projects::find_by_name(&fixture.state.db_pool, "demo")
+            .await
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[sqlx::test]
+async fn a_connector_signs_in_a_cli_within_its_ceiling(pool: PgPool) {
+    let (harness, fixture) = harness(pool).await;
+    // Without the CLI-login capability, the tool refuses.
+    let tokens = connect(
+        &harness,
+        json!({"access": {"kind": "restricted", "grants": [{"project": "demo", "preset": "manage"}]}}),
+    )
+    .await;
+    let flow = crate::server::auth::device::DeviceFlow::new(&fixture.state);
+    let started = flow.start(Some("laptop"), None, None).await.unwrap();
+    let (_, body) = harness
+        .call_tool(
+            tokens["access_token"].as_str().unwrap(),
+            "approve_cli_login",
+            json!({"user_code": started.user_code}),
+        )
+        .await;
+    assert_eq!(body["result"]["isError"], json!(true), "{body}");
+
+    let tokens = connect(
+        &harness,
+        json!({
+            "access": {"kind": "restricted", "grants": [{"project": "demo", "preset": "manage"}]},
+            "cli_login": "deploy",
+        }),
+    )
+    .await;
+    let token = tokens["access_token"].as_str().unwrap();
+    let (_, body) = harness
+        .call_tool(
+            token,
+            "approve_cli_login",
+            json!({"user_code": started.user_code}),
+        )
+        .await;
+    let (id, _) = pending_confirmation(&body);
+
+    // The CLI asked for everything; it gets `deploy` on the grant's projects.
+    let (_, _, view) = harness
+        .get(
+            &format!("/api/v1/connector/confirmations/{id}"),
+            &harness.session,
+        )
+        .await;
+    assert_eq!(
+        view["cli_login"]["access"],
+        json!({"kind": "restricted", "grants": [{"project": "demo", "preset": "deploy"}]}),
+        "{view}"
+    );
+    assert_eq!(view["cli_login"]["client_name"], json!("laptop"));
+    let (status, _, confirmed) = harness
+        .post_json(
+            &format!("/api/v1/connector/confirmations/{id}/confirm"),
+            &harness.session,
+            json!({}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{confirmed}");
+    let exchanged = flow.exchange(&started.device_code).await;
+    assert!(exchanged.token.is_some(), "{exchanged:?}");
+}

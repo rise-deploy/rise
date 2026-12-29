@@ -8,13 +8,14 @@ use uuid::Uuid;
 
 #[derive(Debug, Clone)]
 pub struct Confirmation {
-    pub id: Uuid,
     pub grant_id: Uuid,
-    /// `cli_login`, `secret_input`, `delete_project` or `delete_environment`.
-    pub kind: String,
+    /// The action, tagged with its `kind`.
     pub payload: serde_json::Value,
-    /// `pending`, `confirmed` or `denied`.
+    /// `pending`, `confirmed` (carried out), `failed` (confirmed, but the
+    /// action failed) or `denied`.
     pub status: String,
+    /// What happened once confirmed.
+    pub outcome: Option<String>,
     pub created_at: DateTime<Utc>,
     pub expires_at: DateTime<Utc>,
 }
@@ -48,7 +49,7 @@ pub async fn find(pool: &PgPool, id: Uuid) -> Result<Option<Confirmation>> {
     let confirmation = sqlx::query_as!(
         Confirmation,
         r#"
-        SELECT id, grant_id, kind, payload, status, created_at, expires_at
+        SELECT grant_id, payload, status, outcome, created_at, expires_at
         FROM connector_confirmations
         WHERE id = $1 AND expires_at > NOW()
         "#,
@@ -59,8 +60,9 @@ pub async fn find(pool: &PgPool, id: Uuid) -> Result<Option<Confirmation>> {
     Ok(confirmation)
 }
 
-/// Settle a pending confirmation as `confirmed` or `denied`. `Ok(false)` if it
-/// was no longer pending, so it is acted on at most once.
+/// Settle a pending confirmation as `confirmed` (claimed for carrying out) or
+/// `denied`. `Ok(false)` if it was no longer pending, so it is acted on at most
+/// once.
 pub async fn settle(pool: &PgPool, id: Uuid, status: &str) -> Result<bool> {
     let result = sqlx::query!(
         r#"
@@ -73,6 +75,23 @@ pub async fn settle(pool: &PgPool, id: Uuid, status: &str) -> Result<bool> {
     .execute(pool)
     .await?;
     Ok(result.rows_affected() == 1)
+}
+
+/// Record how a claimed confirmation turned out: `confirmed` or `failed`,
+/// with a message for the agent.
+pub async fn record_outcome(pool: &PgPool, id: Uuid, status: &str, outcome: &str) -> Result<()> {
+    sqlx::query!(
+        r#"
+        UPDATE connector_confirmations SET status = $2, outcome = $3
+        WHERE id = $1 AND status = 'confirmed'
+        "#,
+        id,
+        status,
+        outcome,
+    )
+    .execute(pool)
+    .await?;
+    Ok(())
 }
 
 /// Delete expired confirmations, returning how many went.

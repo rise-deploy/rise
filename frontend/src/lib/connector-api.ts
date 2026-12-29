@@ -75,6 +75,53 @@ export async function denyConnection(id: string): Promise<string> {
     return response.redirect_url;
 }
 
+export type ConnectorAction =
+    | { kind: 'cli_login'; user_code: string }
+    | { kind: 'secret_input'; project: string; key: string; environment?: string }
+    | { kind: 'delete_project'; project: string }
+    | { kind: 'delete_environment'; project: string; environment: string };
+
+/** An action a connected app asks the user to confirm. */
+export interface ConnectorConfirmation {
+    id: string;
+    client: ConnectorClient;
+    action: ConnectorAction;
+    status: 'pending' | 'confirmed' | 'failed' | 'denied';
+    outcome?: string;
+    expires_at: string;
+    reauth_required: boolean;
+    cli_login?: {
+        client_name?: string;
+        client_ip?: string;
+        requested_at: string;
+        access?: AccessRequest;
+        problem?: string;
+    };
+}
+
+export interface ConfirmationResult {
+    id: string;
+    status: string;
+    outcome?: string;
+}
+
+export async function getConfirmation(id: string): Promise<ConnectorConfirmation> {
+    return (await client.request(`/connector/confirmations/${encodeURIComponent(id)}`)) as ConnectorConfirmation;
+}
+
+export async function confirmAction(id: string, value?: string): Promise<ConfirmationResult> {
+    return (await client.request(`/connector/confirmations/${encodeURIComponent(id)}/confirm`, {
+        method: 'POST',
+        body: JSON.stringify(value === undefined ? {} : { value }),
+    })) as ConfirmationResult;
+}
+
+export async function denyAction(id: string): Promise<ConfirmationResult> {
+    return (await client.request(`/connector/confirmations/${encodeURIComponent(id)}/deny`, {
+        method: 'POST',
+    })) as ConfirmationResult;
+}
+
 export async function listConnectorGrants(): Promise<ConnectorGrant[]> {
     return ((await client.request('/connector/grants')) as ConnectorGrant[] | null) ?? [];
 }

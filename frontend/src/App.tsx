@@ -11,6 +11,7 @@ import { Home } from './features/home';
 import { Profile } from './features/profile';
 import { DeviceLogin } from './features/device-login';
 import { Connect } from './features/connect';
+import { ConfirmConnectorAction } from './features/connect-confirm';
 import { ProjectsList } from './features/projects-list';
 import { NewProjectPage } from './features/new-project';
 import { ProjectDetail } from './features/project-detail';
@@ -121,6 +122,7 @@ function breadcrumbsFor(route: Route): Crumb[] {
         case 'profile': return [{ label: 'Profile' }];
         case 'device': return [{ label: 'Device login' }];
         case 'connect': return [{ label: 'Connect an app' }];
+        case 'connect-confirm': return [{ label: 'Confirm an action' }];
         case 'projects': return [{ label: 'Projects' }];
         case 'new-project': return [{ label: 'Projects', href: '/projects' }, { label: 'New project' }];
         case 'teams': return [{ label: 'Teams' }];
@@ -315,6 +317,7 @@ export function App() {
             {route.view === 'profile' && <Profile user={user} onLogout={logout} />}
             {route.view === 'device' && <DeviceLogin />}
             {route.view === 'connect' && <Connect />}
+            {route.view === 'connect-confirm' && <ConfirmConnectorAction confirmationId={route.confirmationId} />}
             {route.view === 'projects' && <ProjectsList />}
             {route.view === 'new-project' && <NewProjectPage />}
             {route.view === 'teams' && <TeamsPage currentUser={user} openCreate={createIntent === 'team'} />}

@@ -110,7 +110,9 @@ CREATE TABLE connector_confirmations (
         CHECK (kind IN ('cli_login', 'secret_input', 'delete_project', 'delete_environment')),
     payload JSONB NOT NULL,
     status TEXT NOT NULL DEFAULT 'pending'
-        CHECK (status IN ('pending', 'confirmed', 'denied')),
+        CHECK (status IN ('pending', 'confirmed', 'failed', 'denied')),
+    -- What happened once confirmed, for the agent to read; never a secret.
+    outcome TEXT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     expires_at TIMESTAMPTZ NOT NULL
 );
