@@ -764,5 +764,40 @@ async fn a_connector_signs_in_a_cli_within_its_ceiling(pool: PgPool) {
         .await;
     assert_eq!(status, StatusCode::OK, "{confirmed}");
     let exchanged = flow.exchange(&started.device_code).await;
-    assert!(exchanged.token.is_some(), "{exchanged:?}");
+    let cli_token = exchanged.token.expect("the CLI is signed in");
+
+    // The CLI session works, within `deploy` on `demo`...
+    let mut cli = HeaderMap::new();
+    cli.insert(
+        header::AUTHORIZATION,
+        format!("Bearer {cli_token}").parse().unwrap(),
+    );
+    let (status, _, _) = harness.get("/api/v1/projects/demo", &cli).await;
+    assert_eq!(status, StatusCode::OK);
+
+    // ...until the user disconnects the connector that approved it.
+    let grant_id = crate::db::connector_grants::list_for_user(
+        &fixture.state.db_pool,
+        crate::db::users::find_by_email(&fixture.state.db_pool, "member@example.com")
+            .await
+            .unwrap()
+            .unwrap()
+            .id,
+    )
+    .await
+    .unwrap()
+    .into_iter()
+    .find(|g| g.cli_login.is_some())
+    .unwrap()
+    .id;
+    let mut request = Request::builder()
+        .method(Method::DELETE)
+        .uri(format!("/api/v1/connector/grants/{grant_id}"))
+        .body(Body::empty())
+        .unwrap();
+    request.headers_mut().extend(harness.session.clone());
+    let (status, _, _) = harness.send(request).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _, _) = harness.get("/api/v1/projects/demo", &cli).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
 }

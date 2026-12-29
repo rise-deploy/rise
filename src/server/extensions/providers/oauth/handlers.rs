@@ -2905,6 +2905,7 @@ mod test_flow_tests {
                     identity_uid: claims.rise_identity_uid.unwrap(),
                     client,
                     authorization_details,
+                    grant: None,
                 },
                 None,
                 PUBLIC_URL,

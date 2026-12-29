@@ -55,6 +55,11 @@ pub struct RiseClaims {
     /// the server parses and enforces the entries.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub authorization_details: Option<Vec<serde_json::Value>>,
+    /// The MCP connector grant that approved this CLI session (ADR-0007 §7).
+    /// The session is valid only while that grant is live, so revoking the
+    /// connector ends it too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rise_grant: Option<uuid::Uuid>,
 }
 
 /// The kind of client a Rise session was issued to.

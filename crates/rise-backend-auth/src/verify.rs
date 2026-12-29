@@ -253,6 +253,7 @@ mod tests {
             rise_identity_uid: None,
             rise_client: None,
             authorization_details: None,
+            rise_grant: None,
         };
         let token = signer
             .sign_ingress_jwt(
@@ -427,6 +428,7 @@ mod tests {
             rise_identity_uid: None,
             rise_client: None,
             authorization_details: None,
+            rise_grant: None,
         };
         let token = signer
             .sign_ingress_jwt(
@@ -482,6 +484,7 @@ mod tests {
             rise_identity_uid: None,
             rise_client: None,
             authorization_details: None,
+            rise_grant: None,
         }
     }
 
@@ -492,6 +495,7 @@ mod tests {
             identity_uid: uuid::Uuid::from_u128(8),
             client: crate::SessionClient::Cli,
             authorization_details: None,
+            grant: None,
         }
     }
 
@@ -1054,6 +1058,7 @@ mod tests {
             rise_identity_uid: None,
             rise_client: None,
             authorization_details: None,
+            rise_grant: None,
         };
         let header = Header::new(Algorithm::HS384);
         // Sign with the wrong alg using a throwaway secret; verify must fail.

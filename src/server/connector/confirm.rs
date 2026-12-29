@@ -363,12 +363,13 @@ pub async fn confirm(
 
     let result: Result<String, String> = match &action {
         Action::CliLogin { user_code } => DeviceFlow::new(&state)
-            .approve(
+            .approve_for_grant(
                 user,
                 auth.user_principal(),
                 details,
                 user_code,
                 cli_access.flatten(),
+                Some(principal.0.grant.id),
             )
             .await
             .map(|()| "The CLI is signed in".to_string())

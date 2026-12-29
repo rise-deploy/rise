@@ -76,6 +76,9 @@ pub struct SessionUser {
     /// The session's ceiling (ADR-0006), already compiled and validated by
     /// the caller. Only a CLI session may carry one.
     pub authorization_details: Option<Vec<serde_json::Value>>,
+    /// The connector grant that approved the session (ADR-0007 §7). Only a
+    /// CLI session may carry one.
+    pub grant: Option<uuid::Uuid>,
 }
 
 /// What an identity token is minted for.
@@ -361,6 +364,7 @@ impl RiseTokenSigner {
             rise_identity_uid: None,
             rise_client: None,
             authorization_details: None,
+            rise_grant: None,
         })
     }
 
@@ -400,6 +404,12 @@ impl RiseTokenSigner {
             ));
         }
         claims.authorization_details = user.authorization_details.clone();
+        if user.grant.is_some() && user.client != crate::SessionClient::Cli {
+            return Err(JwtSignerError::InvalidClaims(
+                "only a CLI session may name a connector grant".to_string(),
+            ));
+        }
+        claims.rise_grant = user.grant;
 
         let mut header = Header::new(Algorithm::HS256);
         header.typ = Some(RISE_SESSION_TYP.to_string());

@@ -241,6 +241,32 @@ pub async fn auth_middleware(
                     }
                 }
 
+                // A CLI session an MCP connector approved lasts only while its
+                // grant is live (ADR-0007 §7): revoking the connector ends it.
+                if let Some(grant_id) = claims.rise_grant {
+                    match state.connector.grants.get(&state, grant_id).await {
+                        Ok(Some(live)) if Some(live.principal.uid) == claims.rise_uid => {}
+                        Ok(_) => {
+                            tracing::warn!(
+                                sub = %claims.sub,
+                                grant = %grant_id,
+                                "Auth middleware: session's connector grant is gone"
+                            );
+                            return Err((StatusCode::UNAUTHORIZED, "Invalid token".to_string()));
+                        }
+                        Err(error) => {
+                            tracing::error!(
+                                grant = %grant_id,
+                                "Auth middleware: failed to load the session's connector grant: {error:?}"
+                            );
+                            return Err((
+                                StatusCode::INTERNAL_SERVER_ERROR,
+                                "Database error".to_string(),
+                            ));
+                        }
+                    }
+                }
+
                 // A scoped session (ADR-0006) carries its ceiling; one that
                 // doesn't parse is an invalid credential, never full access.
                 if let Some(details) = &claims.authorization_details {

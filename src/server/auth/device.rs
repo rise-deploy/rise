@@ -125,6 +125,9 @@ struct ApprovedSession {
     /// The ceiling the approver granted (ADR-0006); `None` is full access.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     authorization_details: Option<Vec<serde_json::Value>>,
+    /// The connector grant that approved the login (ADR-0007 §7), if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rise_grant: Option<Uuid>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -381,6 +384,7 @@ impl<'a> DeviceFlow<'a> {
             identity_uid: approved.identity_uid,
             client: SessionClient::Cli,
             authorization_details: approved.authorization_details.clone(),
+            grant: approved.rise_grant,
         };
         match self
             .signer
@@ -452,6 +456,28 @@ impl<'a> DeviceFlow<'a> {
         user_code: &str,
         authorization_details: Option<Vec<serde_json::Value>>,
     ) -> Result<(), ServerError> {
+        self.approve_for_grant(
+            user,
+            principal,
+            details,
+            user_code,
+            authorization_details,
+            None,
+        )
+        .await
+    }
+
+    /// [`Self::approve`], for a login an MCP connector asked for: the session
+    /// names `grant` and lasts only while it is live (ADR-0007 §7).
+    pub async fn approve_for_grant(
+        &self,
+        user: &User,
+        principal: Option<&UserPrincipal>,
+        details: Option<&SessionDetails>,
+        user_code: &str,
+        authorization_details: Option<Vec<serde_json::Value>>,
+        grant: Option<Uuid>,
+    ) -> Result<(), ServerError> {
         let user_code = parse_user_code(user_code)?;
         let (Some(principal), Some(details)) = (principal, approving_session(details)) else {
             // 401, like a missing session: either way the answer is to sign in.
@@ -467,6 +493,7 @@ impl<'a> DeviceFlow<'a> {
             email: user.email.clone(),
             name: details.name.clone(),
             authorization_details,
+            rise_grant: grant,
         })
         .internal_err("Failed to record device login approval")?;
         let approved = device_authorizations::approve(self.pool, &user_code, user.id, &session)
