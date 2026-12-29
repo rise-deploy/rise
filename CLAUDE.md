@@ -181,10 +181,10 @@ cargo build --all-features     # Full build with CLI + backend
    - [x] Extensions system:
      - [x] Multiple instances per extension type
      - [x] Generic OAuth 2.0 provider for end-user authentication
-       - [x] Fragment flow (default) - tokens in URL fragment for SPAs
-       - [x] Exchange token flow - secure backend exchange for server-rendered apps
-       - [x] Session-based token caching with automatic refresh
-       - [x] Encrypted token storage (AES-GCM/KMS)
+       - [x] Served by the embedded `oauthrelay-core` relay (`src/server/extensions/providers/oauth/relay/`)
+       - [x] Authorization-code flow for confidential clients (client secret) and public clients (PKCE)
+       - [x] Refresh through Rise-issued handles: `sealed` (stateless) or `rotating` (single use, stored in Postgres)
+       - [x] OIDC discovery and JWKS proxying for OIDC upstreams
        - [x] Support for any OAuth 2.0 provider (Snowflake, Google, GitHub, custom SSO)
        - [x] Client secret stored as a resource- and destination-bound encrypted envelope in the extension spec
      - [x] AWS RDS extension for database provisioning

@@ -5,10 +5,6 @@ pub mod provider;
 pub mod binding;
 #[cfg(feature = "backend")]
 pub mod endpoints;
-// Unmounted. Removed in R2.
-#[cfg(feature = "backend")]
-#[allow(dead_code)]
-pub mod handlers;
 #[cfg(feature = "backend")]
 pub mod relay;
 #[cfg(all(test, feature = "backend"))]

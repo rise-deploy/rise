@@ -1,7 +1,6 @@
 use crate::server::encryption::{EncryptionContext, EncryptionProvider};
 use crate::server::extensions::providers::oauth::models::{
     ClientType, OAuthExtensionSpec, OAuthExtensionStatus, RefreshTokenMode,
-    TokenEndpointAuthMethod, TokenResponse,
 };
 use crate::server::extensions::{Extension, InjectedEnvVar, InjectedEnvVarValue};
 use anyhow::{anyhow, Context, Result};
@@ -18,15 +17,12 @@ use uuid::Uuid;
 pub struct OAuthProviderConfig {
     pub db_pool: PgPool,
     pub encryption_provider: Arc<dyn EncryptionProvider>,
-    pub ssrf_config: crate::server::ssrf::SsrfConfig,
     pub api_domain: String,
 }
 
-#[allow(dead_code)]
 pub struct OAuthProvider {
     db_pool: PgPool,
     encryption_provider: Arc<dyn EncryptionProvider>,
-    http_client: reqwest::Client,
     api_domain: String,
 }
 
@@ -35,7 +31,6 @@ impl Clone for OAuthProvider {
         Self {
             db_pool: self.db_pool.clone(),
             encryption_provider: self.encryption_provider.clone(),
-            http_client: self.http_client.clone(),
             api_domain: self.api_domain.clone(),
         }
     }
@@ -57,48 +52,6 @@ pub fn oauth_client_secret_context(
     .with_binding(
         rise_deployment_spec::credential_binding::oauth_credential_binding(&spec, token_endpoint),
     ))
-}
-
-/// Build a POST to the upstream token endpoint with `params` as the form body,
-/// authenticating as the extension's client per `spec.token_endpoint_auth_method`.
-pub(super) fn upstream_token_request(
-    http_client: &reqwest::Client,
-    token_endpoint: &str,
-    spec: &OAuthExtensionSpec,
-    client_secret: &str,
-    params: &[(&str, &str)],
-) -> reqwest::RequestBuilder {
-    let request = http_client
-        .post(token_endpoint)
-        .header(reqwest::header::ACCEPT, "application/json");
-    match spec.token_endpoint_auth_method {
-        TokenEndpointAuthMethod::ClientSecretPost => {
-            let mut form = params.to_vec();
-            form.push(("client_id", &spec.client_id));
-            form.push(("client_secret", client_secret));
-            request.form(&form)
-        }
-        TokenEndpointAuthMethod::ClientSecretBasic => request
-            .header(
-                reqwest::header::AUTHORIZATION,
-                basic_client_credentials(&spec.client_id, client_secret),
-            )
-            .form(params),
-    }
-}
-
-/// `Basic` credentials per RFC 6749 §2.3.1: both halves are form-urlencoded
-/// before joining, so a `:` in the client ID cannot shift the split.
-fn basic_client_credentials(client_id: &str, client_secret: &str) -> String {
-    use base64::Engine;
-
-    let encode =
-        |value: &str| url::form_urlencoded::byte_serialize(value.as_bytes()).collect::<String>();
-    let credentials = format!("{}:{}", encode(client_id), encode(client_secret));
-    format!(
-        "Basic {}",
-        base64::engine::general_purpose::STANDARD.encode(credentials)
-    )
 }
 
 /// Rejects anything but an absolute `http(s)` URL with a host.
@@ -200,13 +153,11 @@ impl OAuthProvider {
         Self {
             db_pool: config.db_pool,
             encryption_provider: config.encryption_provider,
-            http_client: crate::server::ssrf::token_client(&config.ssrf_config),
             api_domain: config.api_domain,
         }
     }
 
     /// Compute the redirect URI for this OAuth extension
-    #[allow(dead_code)]
     pub fn compute_redirect_uri(&self, project_name: &str, extension_name: &str) -> String {
         format!(
             "{}/oidc/{}/{}/callback",
@@ -214,98 +165,6 @@ impl OAuthProvider {
             project_name,
             extension_name
         )
-    }
-
-    /// Decrypt only for the independently resolved extension and upstream destination.
-    pub async fn resolve_oauth_client_secret(
-        &self,
-        project_id: Uuid,
-        extension_name: &str,
-        spec: &OAuthExtensionSpec,
-        token_endpoint: &str,
-    ) -> Result<String> {
-        let encrypted = spec
-            .client_secret_encrypted
-            .as_deref()
-            .context("client_secret_encrypted is required")?;
-        self.encryption_provider
-            .decrypt(
-                encrypted,
-                &oauth_client_secret_context(project_id, extension_name, spec, token_endpoint)?,
-            )
-            .await
-            .context("OAuth credential does not match its resource, slot, or destination")
-    }
-
-    /// Send credentials only to the already validated and bound token endpoint.
-    pub(super) async fn request_tokens(
-        &self,
-        spec: &OAuthExtensionSpec,
-        client_secret: &str,
-        token_endpoint: &str,
-        params: &[(&str, &str)],
-    ) -> Result<reqwest::Response> {
-        let response = upstream_token_request(
-            &self.http_client,
-            token_endpoint,
-            spec,
-            client_secret,
-            params,
-        )
-        .send()
-        .await
-        .context("Failed to send OAuth token request")?;
-        anyhow::ensure!(!response.status().is_redirection(),
-            "OAuth token endpoint redirects are not permitted; configure the canonical endpoint and reseal the credential");
-        Ok(response)
-    }
-
-    /// Refresh an expired token using refresh_token
-    #[allow(dead_code)]
-    pub async fn refresh_token(
-        &self,
-        spec: &OAuthExtensionSpec,
-        client_secret: &str,
-        refresh_token: &str,
-        token_endpoint: &str,
-    ) -> Result<TokenResponse> {
-        debug!("Refreshing token with endpoint: {}", token_endpoint);
-
-        let response = self
-            .request_tokens(
-                spec,
-                client_secret,
-                token_endpoint,
-                &[
-                    ("grant_type", "refresh_token"),
-                    ("refresh_token", refresh_token),
-                ],
-            )
-            .await?;
-
-        if !response.status().is_success() {
-            let status = response.status();
-            let error_text = response
-                .text()
-                .await
-                .unwrap_or_else(|_| "Unable to read error response".to_string());
-            error!(
-                "Token refresh failed with status {}: {}",
-                status, error_text
-            );
-            return Err(anyhow!(
-                "Token refresh failed with status {}: {}",
-                status,
-                error_text
-            ));
-        }
-
-        let token_response: TokenResponse = response
-            .json()
-            .await
-            .context("Failed to parse token refresh response")?;
-
-        Ok(token_response)
     }
 
     /// Handle deletion of an OAuth extension
@@ -885,62 +744,7 @@ confidential clients) `client_id` and `client_secret` again.
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn spec(method: TokenEndpointAuthMethod) -> OAuthExtensionSpec {
-        serde_json::from_value(json!({
-            "provider_name": "Test",
-            "client_id": "id:with space",
-            "issuer_url": "https://idp.example.com",
-            "token_endpoint_auth_method": method,
-        }))
-        .unwrap()
-    }
-
-    fn build(method: TokenEndpointAuthMethod) -> reqwest::Request {
-        upstream_token_request(
-            &reqwest::Client::new(),
-            "https://idp.example.com/token",
-            &spec(method),
-            "s3cr&t",
-            &[("grant_type", "refresh_token"), ("refresh_token", "rt")],
-        )
-        .build()
-        .unwrap()
-    }
-
-    fn body(request: &reqwest::Request) -> String {
-        String::from_utf8(request.body().unwrap().as_bytes().unwrap().to_vec()).unwrap()
-    }
-
-    #[test]
-    fn client_secret_post_sends_credentials_in_the_form_body() {
-        let request = build(TokenEndpointAuthMethod::ClientSecretPost);
-
-        assert!(request
-            .headers()
-            .get(reqwest::header::AUTHORIZATION)
-            .is_none());
-        assert_eq!(
-            body(&request),
-            "grant_type=refresh_token&refresh_token=rt&client_id=id%3Awith+space&client_secret=s3cr%26t"
-        );
-    }
-
-    #[test]
-    fn client_secret_basic_sends_urlencoded_credentials_in_the_header_only() {
-        use base64::Engine;
-
-        let request = build(TokenEndpointAuthMethod::ClientSecretBasic);
-
-        let header = request.headers()[reqwest::header::AUTHORIZATION]
-            .to_str()
-            .unwrap();
-        let decoded = base64::engine::general_purpose::STANDARD
-            .decode(header.strip_prefix("Basic ").unwrap())
-            .unwrap();
-        assert_eq!(decoded, b"id%3Awith+space:s3cr%26t");
-        assert_eq!(body(&request), "grant_type=refresh_token&refresh_token=rt");
-    }
+    use crate::server::extensions::providers::oauth::models::TokenEndpointAuthMethod;
 
     #[test]
     fn auth_method_defaults_to_client_secret_post_and_is_omitted_when_default() {
@@ -977,7 +781,6 @@ mod client_type_tests {
                 LocalEncryptionProvider::new("AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=")
                     .unwrap(),
             ),
-            ssrf_config: crate::server::ssrf::SsrfConfig::default(),
             api_domain: "https://rise.example.com".into(),
         })
     }
@@ -1194,6 +997,27 @@ mod credential_scope_tests {
     use super::*;
     use crate::server::encryption::providers::local::LocalEncryptionProvider;
 
+    /// Decrypts the client secret under its binding context, as the relay
+    /// resolver does before every upstream token request.
+    async fn resolve(
+        encryption: &LocalEncryptionProvider,
+        project: Uuid,
+        extension: &str,
+        spec: &OAuthExtensionSpec,
+        token_endpoint: &str,
+    ) -> Result<String> {
+        let encrypted = spec
+            .client_secret_encrypted
+            .as_deref()
+            .context("client_secret_encrypted is required")?;
+        encryption
+            .decrypt(
+                encrypted,
+                &oauth_client_secret_context(project, extension, spec, token_endpoint)?,
+            )
+            .await
+    }
+
     #[tokio::test]
     async fn oauth_credentials_reject_resource_client_and_effective_destination_substitution() {
         let encryption = Arc::new(
@@ -1204,7 +1028,6 @@ mod credential_scope_tests {
                 .connect_lazy("postgres://test:test@localhost/test")
                 .unwrap(),
             encryption_provider: encryption.clone(),
-            ssrf_config: crate::server::ssrf::SsrfConfig::default(),
             api_domain: "https://rise.example.com".into(),
         });
         let project = Uuid::new_v4();
@@ -1224,24 +1047,28 @@ mod credential_scope_tests {
         );
         // Callback and refresh both resolve against the same effective endpoint.
         assert_eq!(
-            provider
-                .resolve_oauth_client_secret(project, "login", &spec, &endpoint)
+            resolve(&encryption, project, "login", &spec, &endpoint)
                 .await
                 .unwrap(),
             "secret"
         );
-        assert!(provider
-            .resolve_oauth_client_secret(Uuid::new_v4(), "login", &spec, &endpoint)
+        assert!(
+            resolve(&encryption, Uuid::new_v4(), "login", &spec, &endpoint)
+                .await
+                .is_err()
+        );
+        assert!(resolve(&encryption, project, "other", &spec, &endpoint)
             .await
             .is_err());
-        assert!(provider
-            .resolve_oauth_client_secret(project, "other", &spec, &endpoint)
-            .await
-            .is_err());
-        assert!(provider
-            .resolve_oauth_client_secret(project, "login", &spec, "https://other.example.com/token")
-            .await
-            .is_err());
+        assert!(resolve(
+            &encryption,
+            project,
+            "login",
+            &spec,
+            "https://other.example.com/token"
+        )
+        .await
+        .is_err());
         for field in [
             "client_id",
             "issuer_url",
@@ -1257,8 +1084,7 @@ mod credential_scope_tests {
             });
             let changed: OAuthExtensionSpec = serde_json::from_value(changed).unwrap();
             assert!(
-                provider
-                    .resolve_oauth_client_secret(project, "login", &changed, &endpoint)
+                resolve(&encryption, project, "login", &changed, &endpoint)
                     .await
                     .is_err(),
                 "{field}"
@@ -1271,310 +1097,5 @@ mod credential_scope_tests {
             .remove("client_secret_encrypted");
         ref_only["client_secret_ref"] = json!("PROTECTED_OTHER_SECRET");
         assert!(provider.validate_spec(&ref_only).await.is_err());
-    }
-    struct HttpsTokenServer {
-        url: String,
-        requests: Arc<std::sync::Mutex<Vec<String>>>,
-        stop: Arc<std::sync::atomic::AtomicBool>,
-        worker: Option<std::thread::JoinHandle<()>>,
-    }
-
-    impl Drop for HttpsTokenServer {
-        fn drop(&mut self) {
-            self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
-            if let Some(worker) = self.worker.take() {
-                let _ = worker.join();
-            }
-        }
-    }
-
-    fn test_tls_acceptor() -> (openssl::ssl::SslAcceptor, reqwest::Certificate) {
-        use openssl::{
-            asn1::Asn1Time,
-            bn::BigNum,
-            hash::MessageDigest,
-            pkey::PKey,
-            rsa::Rsa,
-            ssl::{SslAcceptor, SslMethod},
-            x509::{
-                extension::{BasicConstraints, ExtendedKeyUsage, KeyUsage, SubjectAlternativeName},
-                X509NameBuilder, X509,
-            },
-        };
-        let ca_key = PKey::from_rsa(Rsa::generate(2048).unwrap()).unwrap();
-        let mut ca_name = X509NameBuilder::new().unwrap();
-        ca_name
-            .append_entry_by_text("CN", "Rise OAuth test CA")
-            .unwrap();
-        let ca_name = ca_name.build();
-        let mut ca = X509::builder().unwrap();
-        ca.set_version(2).unwrap();
-        ca.set_serial_number(&BigNum::from_u32(1).unwrap().to_asn1_integer().unwrap())
-            .unwrap();
-        ca.set_subject_name(&ca_name).unwrap();
-        ca.set_issuer_name(&ca_name).unwrap();
-        ca.set_pubkey(&ca_key).unwrap();
-        let before = Asn1Time::days_from_now(0).unwrap();
-        let after = Asn1Time::days_from_now(1).unwrap();
-        ca.set_not_before(&before).unwrap();
-        ca.set_not_after(&after).unwrap();
-        ca.append_extension(BasicConstraints::new().critical().ca().build().unwrap())
-            .unwrap();
-        ca.append_extension(
-            KeyUsage::new()
-                .critical()
-                .key_cert_sign()
-                .crl_sign()
-                .build()
-                .unwrap(),
-        )
-        .unwrap();
-        ca.sign(&ca_key, MessageDigest::sha256()).unwrap();
-        let ca = ca.build();
-        let root = reqwest::Certificate::from_der(&ca.to_der().unwrap()).unwrap();
-        let leaf_key = PKey::from_rsa(Rsa::generate(2048).unwrap()).unwrap();
-        let mut leaf_name = X509NameBuilder::new().unwrap();
-        leaf_name.append_entry_by_text("CN", "localhost").unwrap();
-        let leaf_name = leaf_name.build();
-        let mut leaf = X509::builder().unwrap();
-        leaf.set_version(2).unwrap();
-        leaf.set_serial_number(&BigNum::from_u32(2).unwrap().to_asn1_integer().unwrap())
-            .unwrap();
-        leaf.set_subject_name(&leaf_name).unwrap();
-        leaf.set_issuer_name(&ca_name).unwrap();
-        leaf.set_pubkey(&leaf_key).unwrap();
-        leaf.set_not_before(&before).unwrap();
-        leaf.set_not_after(&after).unwrap();
-        leaf.append_extension(BasicConstraints::new().critical().build().unwrap())
-            .unwrap();
-        leaf.append_extension(
-            KeyUsage::new()
-                .digital_signature()
-                .key_encipherment()
-                .build()
-                .unwrap(),
-        )
-        .unwrap();
-        leaf.append_extension(ExtendedKeyUsage::new().server_auth().build().unwrap())
-            .unwrap();
-        let san = SubjectAlternativeName::new()
-            .dns("localhost")
-            .ip("127.0.0.1")
-            .build(&leaf.x509v3_context(Some(&ca), None))
-            .unwrap();
-        leaf.append_extension(san).unwrap();
-        leaf.sign(&ca_key, MessageDigest::sha256()).unwrap();
-        let mut acceptor = SslAcceptor::mozilla_intermediate(SslMethod::tls()).unwrap();
-        acceptor.set_certificate(&leaf.build()).unwrap();
-        acceptor.set_private_key(&leaf_key).unwrap();
-        acceptor.add_extra_chain_cert(ca).unwrap();
-        acceptor.check_private_key().unwrap();
-        (acceptor.build(), root)
-    }
-
-    fn https_token_server(
-        acceptor: Arc<openssl::ssl::SslAcceptor>,
-        redirect: Option<String>,
-    ) -> HttpsTokenServer {
-        use std::{
-            io::{Read, Write},
-            sync::atomic::{AtomicBool, Ordering},
-            time::{Duration, Instant},
-        };
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.set_nonblocking(true).unwrap();
-        let url = format!(
-            "https://localhost:{}",
-            listener.local_addr().unwrap().port()
-        );
-        let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let stop = Arc::new(AtomicBool::new(false));
-        let worker = std::thread::spawn({
-            let stop = stop.clone();
-            let requests = requests.clone();
-            move || {
-                let deadline = Instant::now() + Duration::from_secs(30);
-                while !stop.load(Ordering::SeqCst) && Instant::now() < deadline {
-                    let stream = match listener.accept() {
-                        Ok((stream, _)) => stream,
-                        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                            std::thread::sleep(Duration::from_millis(5));
-                            continue;
-                        }
-                        Err(error) => panic!("HTTPS fixture accept: {error}"),
-                    };
-                    stream.set_nonblocking(false).unwrap();
-                    stream
-                        .set_read_timeout(Some(Duration::from_secs(3)))
-                        .unwrap();
-                    stream
-                        .set_write_timeout(Some(Duration::from_secs(3)))
-                        .unwrap();
-                    let mut stream = acceptor.accept(stream).unwrap();
-                    let mut request = Vec::new();
-                    let mut buffer = [0; 4096];
-                    loop {
-                        let read = stream.read(&mut buffer).unwrap();
-                        if read == 0 {
-                            break;
-                        }
-                        request.extend_from_slice(&buffer[..read]);
-                        if let Some(header_end) =
-                            request.windows(4).position(|bytes| bytes == b"\r\n\r\n")
-                        {
-                            let headers = String::from_utf8_lossy(&request[..header_end]);
-                            let length = headers
-                                .lines()
-                                .find_map(|line| {
-                                    line.split_once(':').and_then(|(key, value)| {
-                                        key.eq_ignore_ascii_case("content-length")
-                                            .then(|| value.trim().parse::<usize>().unwrap())
-                                    })
-                                })
-                                .unwrap_or(0);
-                            if request.len() >= header_end + 4 + length {
-                                break;
-                            }
-                        }
-                    }
-                    let request = String::from_utf8(request).unwrap();
-                    let path = request
-                        .lines()
-                        .next()
-                        .unwrap()
-                        .split_whitespace()
-                        .nth(1)
-                        .unwrap();
-                    let response = if let Some(target) = redirect
-                        .as_ref()
-                        .filter(|_| matches!(path, "/307" | "/308"))
-                    {
-                        let status = &path[1..];
-                        format!("HTTP/1.1 {status} Redirect\r\nLocation: {target}/direct\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-                    } else {
-                        let body = r#"{"access_token":"access","token_type":"Bearer","refresh_token":"refresh"}"#;
-                        format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
-                    };
-                    requests.lock().unwrap().push(request);
-                    stream.write_all(response.as_bytes()).unwrap();
-                }
-            }
-        });
-        HttpsTokenServer {
-            url,
-            requests,
-            stop,
-            worker: Some(worker),
-        }
-    }
-
-    #[tokio::test]
-    async fn code_exchange_and_refresh_never_send_bound_credentials_through_https_redirects() {
-        let (acceptor, root) = test_tls_acceptor();
-        let acceptor = Arc::new(acceptor);
-        let sink = https_token_server(acceptor.clone(), None);
-        let origin = https_token_server(acceptor, Some(sink.url.clone()));
-        let ssrf = crate::server::ssrf::SsrfConfig {
-            trusted_hosts: vec!["localhost".into()],
-            ..Default::default()
-        };
-        let encryption = Arc::new(
-            LocalEncryptionProvider::new("AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=").unwrap(),
-        );
-        let mut provider = OAuthProvider::new(OAuthProviderConfig {
-            db_pool: sqlx::postgres::PgPoolOptions::new()
-                .connect_lazy("postgres://test:test@localhost/test")
-                .unwrap(),
-            encryption_provider: encryption.clone(),
-            ssrf_config: ssrf.clone(),
-            api_domain: "https://rise.example.com".into(),
-        });
-        // The fixture uses the production redirect policy with its own CA and no local proxy.
-        provider.http_client = crate::server::ssrf::token_client_builder(&ssrf)
-            .no_proxy()
-            .tls_certs_only([root.clone()])
-            .build()
-            .unwrap();
-        let project = Uuid::new_v4();
-        let mut spec: OAuthExtensionSpec = serde_json::from_value(json!({"provider_name":"Fixture", "client_id":"client", "issuer_url":origin.url, "authorization_endpoint":format!("{}/authorize", origin.url), "token_endpoint":format!("{}/307", origin.url)})).unwrap();
-        // HTTPS-to-HTTPS 307 is followed by the discovery client's policy. HTTP would be refused.
-        let discovery_client = crate::server::ssrf::safe_client_builder(&ssrf)
-            .no_proxy()
-            .tls_certs_only([root])
-            .build()
-            .unwrap();
-        let response = upstream_token_request(
-            &discovery_client,
-            spec.token_endpoint.as_deref().unwrap(),
-            &spec,
-            "bound-secret",
-            &[("grant_type", "authorization_code")],
-        )
-        .send()
-        .await
-        .unwrap();
-        assert!(response.status().is_success());
-        assert!(sink.requests.lock().unwrap()[0].contains("client_secret=bound-secret"));
-        sink.requests.lock().unwrap().clear();
-
-        for path in ["/307", "/308", "/direct"] {
-            let received_before = origin.requests.lock().unwrap().len();
-            let endpoint = format!("{}{path}", origin.url);
-            spec.token_endpoint = Some(endpoint.clone());
-            crate::server::ssrf::validate_url(&endpoint, &ssrf)
-                .await
-                .unwrap();
-            spec.client_secret_encrypted = Some(
-                encryption
-                    .encrypt(
-                        "bound-secret",
-                        &oauth_client_secret_context(project, "login", &spec, &endpoint).unwrap(),
-                    )
-                    .await
-                    .unwrap(),
-            );
-            let secret = provider
-                .resolve_oauth_client_secret(project, "login", &spec, &endpoint)
-                .await
-                .unwrap();
-            let exchange = provider
-                .request_tokens(
-                    &spec,
-                    &secret,
-                    &endpoint,
-                    &[
-                        ("grant_type", "authorization_code"),
-                        ("code", "code"),
-                        ("code_verifier", "verifier"),
-                    ],
-                )
-                .await;
-            let refresh = provider
-                .refresh_token(&spec, &secret, "refresh-token", &endpoint)
-                .await;
-            if path == "/direct" {
-                assert!(exchange.unwrap().status().is_success());
-                assert_eq!(refresh.unwrap().access_token, "access");
-            } else {
-                assert!(exchange
-                    .unwrap_err()
-                    .to_string()
-                    .contains("redirects are not permitted"));
-                assert!(refresh
-                    .unwrap_err()
-                    .to_string()
-                    .contains("redirects are not permitted"));
-            }
-            let received = origin.requests.lock().unwrap();
-            assert_eq!(received.len(), received_before + 2);
-            assert!(received[received_before..]
-                .iter()
-                .all(|request| request.contains("client_secret=bound-secret")));
-            drop(received);
-            assert!(
-                sink.requests.lock().unwrap().is_empty(),
-                "token credentials must not reach a second HTTPS origin"
-            );
-        }
     }
 }
