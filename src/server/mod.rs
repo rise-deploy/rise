@@ -468,11 +468,16 @@ pub async fn run_server(settings: settings::Settings) -> Result<()> {
         None
     };
 
-    // Spawn internal webhook listener for Metacontroller (separate port, IP-validated)
+    // Spawn internal webhook listener for Metacontroller (separate port, authenticated by token or pod IP)
     #[cfg(feature = "backend")]
     let webhook_handle = if let (Some(port), Some(webhook_ctx)) =
         (state.metacontroller_webhook_port, state.webhook_ctx.clone())
     {
+        if let Some(token_auth) = webhook_ctx.token_auth.clone() {
+            let token_shutdown = shutdown.clone();
+            tokio::spawn(async move { token_auth.run(token_shutdown).await });
+        }
+
         let webhook_app = Router::new()
             .nest("/api/v1", deployment::routes::metacontroller_routes())
             .with_state(webhook_ctx)

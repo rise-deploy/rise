@@ -1416,6 +1416,14 @@ pub enum DeploymentControllerSettings {
         #[serde(default)]
         metacontroller_pod_label_selector: Option<String>,
 
+        /// Secret, as "<namespace>/<name>", holding the bearer token that
+        /// authenticates Metacontroller's webhook calls under the key `token`.
+        /// Rise creates it with a random token when it does not exist. Calls
+        /// carrying the token are accepted from any source IP; calls without it
+        /// must come from a live metacontroller pod IP. Empty disables the token.
+        #[serde(default)]
+        metacontroller_webhook_token_secret: String,
+
         /// Interval in milliseconds between consecutive RiseProject CRD upserts
         /// during the startup backfill. The backfill runs as a background task,
         /// touching every active project's CRD at this rate so that version-label
@@ -4341,6 +4349,9 @@ server:
                     }
                     "KMS_KEY_ID" => Some("alias/rise".to_string()),
                     "RISE_METACONTROLLER_POD_NAMESPACE" => Some("rise-system".to_string()),
+                    "RISE_METACONTROLLER_WEBHOOK_TOKEN_SECRET" => {
+                        Some("rise-system/rise-webhook-token".to_string())
+                    }
                     "RISE_AUTH_BACKEND_URL" => Some("http://rise.rise-system:3000".to_string()),
                     "RISE_PRODUCTION_INGRESS_URL_TEMPLATE" => {
                         Some("{project_name}.apps.example.org".to_string())

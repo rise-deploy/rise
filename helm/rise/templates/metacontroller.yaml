@@ -1,3 +1,13 @@
+{{- define "rise.webhookAuthorization" -}}
+{{- if and .Values.metacontroller.webhookToken.enabled (include "rise.webhookTokenSupported" .) -}}
+authorization:
+  type: Bearer
+  secretRef:
+    name: {{ include "rise.webhookTokenSecretName" . }}
+    namespace: {{ .Release.Namespace }}
+    key: token
+{{- end }}
+{{- end }}
 {{- if .Values.metacontroller.enabled }}
 {{- $webhookPort := .Values.metacontroller.webhookPort | default 3001 }}
 {{- $baseUrl := .Values.metacontroller.webhookBaseUrl | default (printf "http://%s-webhook.%s.svc:%s" (include "rise.fullname" .) .Release.Namespace (toString $webhookPort)) }}
@@ -52,7 +62,13 @@ spec:
     sync:
       webhook:
         url: {{ $baseUrl }}/api/v1/metacontroller/sync
+        {{- with include "rise.webhookAuthorization" . }}
+        {{- . | nindent 8 }}
+        {{- end }}
     finalize:
       webhook:
         url: {{ $baseUrl }}/api/v1/metacontroller/finalize
+        {{- with include "rise.webhookAuthorization" . }}
+        {{- . | nindent 8 }}
+        {{- end }}
 {{- end }}

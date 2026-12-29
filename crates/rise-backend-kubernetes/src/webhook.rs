@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use anyhow::Context;
 use axum::extract::{ConnectInfo, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use chrono::{DateTime, Utc};
@@ -116,12 +116,13 @@ struct PreparedDeploymentEnvSecret {
 /// The webhook listener only starts when the Kubernetes controller is
 /// configured, so the pieces that are optional on `AppState` — the kube client,
 /// the resource builder — are unconditional here and the handlers stop
-/// re-checking them. The IP validator stays optional: dev mode legitimately
-/// runs without one.
+/// re-checking them. Both authenticators stay optional: dev mode legitimately
+/// runs without either.
 pub struct WebhookContext {
     pub kube_client: kube::Client,
     pub resource_builder: Arc<ResourceBuilder>,
     pub ip_validator: Option<Arc<crate::ip_validator::MetacontrollerIpValidator>>,
+    pub token_auth: Option<Arc<crate::webhook_token::WebhookTokenAuth>>,
     pub deployment_store: Arc<dyn rise_backend_core::DeploymentStore>,
     pub org_view: Arc<dyn rise_backend_core::OrganizationView>,
     pub jwt_signer: Arc<rise_backend_auth::RiseTokenSigner>,
@@ -133,10 +134,19 @@ pub struct WebhookContext {
 
 // ── Webhook authentication ─────────────────────────────────────────────
 
-async fn validate_source_ip(
+/// Accept a caller that presents the webhook token or connects from a live
+/// Metacontroller pod IP.
+///
+/// Either suffices: the token works where the network rewrites source
+/// addresses, and the pod IP works for a Metacontroller that sends no token.
+async fn authenticate_webhook(
     ctx: &WebhookContext,
+    headers: &HeaderMap,
     addr: std::net::SocketAddr,
 ) -> Result<(), (StatusCode, &'static str)> {
+    if ctx.token_auth.as_ref().is_some_and(|t| t.accepts(headers)) {
+        return Ok(());
+    }
     match &ctx.ip_validator {
         Some(validator) => validator.validate(addr).await,
         None => Ok(()), // dev mode — no validation
@@ -148,9 +158,10 @@ async fn validate_source_ip(
 pub async fn handle_sync(
     State(ctx): State<Arc<WebhookContext>>,
     ConnectInfo(addr): ConnectInfo<std::net::SocketAddr>,
+    headers: HeaderMap,
     Json(request): Json<SyncRequest>,
 ) -> Response {
-    if let Err((status, msg)) = validate_source_ip(&ctx, addr).await {
+    if let Err((status, msg)) = authenticate_webhook(&ctx, &headers, addr).await {
         return (status, msg).into_response();
     }
     let project_name = match request
@@ -2054,9 +2065,10 @@ async fn load_env_vars(
 pub async fn handle_finalize(
     State(ctx): State<Arc<WebhookContext>>,
     ConnectInfo(addr): ConnectInfo<std::net::SocketAddr>,
+    headers: HeaderMap,
     Json(request): Json<FinalizeRequest>,
 ) -> Response {
-    if let Err((status, msg)) = validate_source_ip(&ctx, addr).await {
+    if let Err((status, msg)) = authenticate_webhook(&ctx, &headers, addr).await {
         return (status, msg).into_response();
     }
 

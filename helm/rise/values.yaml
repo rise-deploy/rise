@@ -125,9 +125,18 @@ metacontroller:
   # webhookBaseUrl: "http://rise-webhook.rise-system.svc:3001"
   # Port for the internal webhook listener (default: 3001)
   # webhookPort: 3001
-  # Webhook authentication uses Kubernetes pod-IP validation (two layers: NetworkPolicy +
-  # source-IP check). No shared secret is required. When metacontroller.enabled=true,
-  # RISE_METACONTROLLER_POD_NAMESPACE is automatically injected into the Rise config.
+  # Bearer token Metacontroller sends with each webhook call. Rise generates it
+  # and stores it in a Secret in the release namespace, so there is nothing to
+  # configure. Calls without the token must come from a live Metacontroller pod
+  # IP, which fails when cluster networking rewrites source addresses (SNAT).
+  # Needs the CRDs of Metacontroller 4.16 or newer. The chart leaves the token out
+  # when the CRD in the cluster is older. GitOps renderers cannot see the cluster:
+  # disable the token there if you run an older Metacontroller.
+  webhookToken:
+    enabled: true
+    # Secret name (default: "<fullname>-webhook-token"). An existing Secret is
+    # used as is; it needs a `token` key of at least 32 characters.
+    secretName: ""
   # Namespace where an external metacontroller operator runs (for NetworkPolicy).
   # Only used when install=false. When install=true, the release namespace is used.
   # namespace: "metacontroller"
