@@ -1,8 +1,8 @@
 //! Bearer-token authentication for the Metacontroller webhook.
 //!
-//! Rise owns a random token in a Kubernetes Secret, and the chart's
-//! `CompositeController` references that Secret so Metacontroller sends the
-//! token with every call. Unlike the pod-IP check, this does not depend on the
+//! A random token lives in a Kubernetes Secret, created by Rise or by the
+//! operator. The chart's `CompositeController` references that Secret so
+//! Metacontroller sends the token with every call. Unlike the pod-IP check, this does not depend on the
 //! cluster network preserving the caller's source address.
 
 use std::collections::BTreeMap;
@@ -33,17 +33,24 @@ pub struct WebhookTokenAuth {
     secrets: Api<Secret>,
     namespace: String,
     name: String,
+    /// Create the Secret when it is missing, rather than report an error.
+    create_missing: bool,
     token: RwLock<Option<String>>,
 }
 
 impl WebhookTokenAuth {
     /// `secret_ref` is `<namespace>/<name>`.
-    pub fn new(kube_client: kube::Client, secret_ref: &str) -> anyhow::Result<Self> {
+    pub fn new(
+        kube_client: kube::Client,
+        secret_ref: &str,
+        create_missing: bool,
+    ) -> anyhow::Result<Self> {
         let (namespace, name) = parse_secret_ref(secret_ref)?;
         Ok(Self {
             secrets: Api::namespaced(kube_client, namespace),
             namespace: namespace.to_string(),
             name: name.to_string(),
+            create_missing,
             token: RwLock::new(None),
         })
     }
@@ -57,7 +64,8 @@ impl WebhookTokenAuth {
             .is_some_and(|token| bearer_matches(headers, token))
     }
 
-    /// Keep the Secret present and the cached token current until shutdown.
+    /// Keep the cached token current until shutdown, and the Secret present if
+    /// Rise is to create it.
     ///
     /// Metacontroller does not start the controller while the Secret is
     /// missing, and retries on its own once it appears.
@@ -84,7 +92,11 @@ impl WebhookTokenAuth {
     async fn sync(&self) -> anyhow::Result<()> {
         let secret = match self.get().await? {
             Some(secret) => secret,
-            None => self.create().await?,
+            None if self.create_missing => self.create().await?,
+            None => bail!(
+                "the Secret does not exist and Rise is configured not to create it; \
+                 create it with a {TOKEN_KEY:?} key of at least {MIN_TOKEN_LEN} characters"
+            ),
         };
         let token = read_token(&secret)?;
         *self.token.write().expect("webhook token lock poisoned") = Some(token);
@@ -278,6 +290,10 @@ mod tests {
     }
 
     async fn auth_against(api: Shared) -> WebhookTokenAuth {
+        auth_with(api, true).await
+    }
+
+    async fn auth_with(api: Shared, create_missing: bool) -> WebhookTokenAuth {
         use axum::extract::State;
         use axum::response::IntoResponse;
         use axum::routing::{get, post};
@@ -315,7 +331,7 @@ mod tests {
         let url = format!("http://{}", listener.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(listener, app).await });
         let client = kube::Client::try_from(kube::Config::new(url.parse().unwrap())).unwrap();
-        WebhookTokenAuth::new(client, "rise/tok").unwrap()
+        WebhookTokenAuth::new(client, "rise/tok", create_missing).unwrap()
     }
 
     fn stored_token(api: &Shared) -> String {
@@ -348,6 +364,25 @@ mod tests {
         auth.sync().await.unwrap();
         assert!(auth.accepts(&headers(&format!("Bearer {theirs}"))));
         assert_eq!(stored_token(&api), theirs);
+    }
+
+    #[tokio::test]
+    async fn waits_for_an_operator_managed_secret_instead_of_creating_it() {
+        let api = Shared::default();
+        let auth = auth_with(api.clone(), false).await;
+        let error = auth.sync().await.unwrap_err().to_string();
+        assert!(error.contains("does not exist"), "{error}");
+        assert!(api.lock().unwrap().stored.is_none());
+
+        let token = generate_token();
+        api.lock().unwrap().stored = Some(serde_json::to_value(secret(TOKEN_KEY, &token)).unwrap());
+        auth.sync().await.unwrap();
+        assert!(auth.accepts(&headers(&format!("Bearer {token}"))));
+
+        api.lock().unwrap().stored = None;
+        assert!(auth.sync().await.is_err());
+        assert!(api.lock().unwrap().stored.is_none());
+        assert!(auth.accepts(&headers(&format!("Bearer {token}"))));
     }
 
     #[tokio::test]

@@ -1418,11 +1418,22 @@ pub enum DeploymentControllerSettings {
 
         /// Secret, as "<namespace>/<name>", holding the bearer token that
         /// authenticates Metacontroller's webhook calls under the key `token`.
-        /// Rise creates it with a random token when it does not exist. Calls
-        /// carrying the token are accepted from any source IP; calls without it
-        /// must come from a live metacontroller pod IP. Empty disables the token.
+        /// Calls carrying the token are accepted from any source IP; calls
+        /// without it must come from a live metacontroller pod IP. Empty disables
+        /// the token.
         #[serde(default)]
         metacontroller_webhook_token_secret: String,
+
+        /// Whether Rise creates the webhook token Secret with a random token when
+        /// it does not exist. Set to `false` when you manage the Secret yourself:
+        /// Rise then only reads it, and logs an error while it is missing.
+        /// Defaults to true.
+        #[serde(
+            default = "default_true",
+            deserialize_with = "crate::server::ssrf::deserialize_bool_flexible"
+        )]
+        #[schemars(with = "bool")]
+        metacontroller_webhook_token_create: bool,
 
         /// Interval in milliseconds between consecutive RiseProject CRD upserts
         /// during the startup backfill. The backfill runs as a background task,
@@ -4352,6 +4363,7 @@ server:
                     "RISE_METACONTROLLER_WEBHOOK_TOKEN_SECRET" => {
                         Some("rise-system/rise-webhook-token".to_string())
                     }
+                    "RISE_METACONTROLLER_WEBHOOK_TOKEN_CREATE" => Some("false".to_string()),
                     "RISE_AUTH_BACKEND_URL" => Some("http://rise.rise-system:3000".to_string()),
                     "RISE_PRODUCTION_INGRESS_URL_TEMPLATE" => {
                         Some("{project_name}.apps.example.org".to_string())
@@ -4370,6 +4382,13 @@ server:
         };
 
         assert!(load(None).auth.admin_users.is_empty());
+        assert!(matches!(
+            load(None).deployment_controller,
+            Some(DeploymentControllerSettings::Kubernetes {
+                metacontroller_webhook_token_create: false,
+                ..
+            })
+        ));
         assert_eq!(
             load(Some("ops@example.org")).auth.admin_users,
             ["ops@example.org"]
