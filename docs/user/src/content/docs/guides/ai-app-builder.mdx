@@ -30,6 +30,8 @@ The user documentation `llms.txt` also lists these files under **AI Skills**, so
 
 ## Granting the agent access
 
+If your Rise operator has turned on the MCP connector, prefer it: register `https://<rise>/mcp` in your agent once, and it can set up projects, variables and secrets without a CLI login. See [Connecting AI agents (MCP)](/docs/guides/mcp-connector/). The agent still uses the CLI to build and deploy.
+
 The skill tells the agent to log in with `rise login --device`. The agent then hands you a link on your Rise instance and a code. Open the link, check that the page shows the same code, and click **Approve**. Only approve a code your agent just showed you: approving signs that CLI in as you.
 
 The CLI keeps one token per Rise URL, so the session you approve replaces any login already stored on that machine.

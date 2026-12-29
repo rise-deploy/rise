@@ -68,7 +68,15 @@ User intent
 
 These are the non-obvious rules you MUST follow. Violating them causes silent failures or rejected commands.
 
-### 0. Get access with `rise login --device`; the user approves it
+### 0. Prefer the Rise MCP connector when it is connected
+
+If your tools include Rise's MCP connector (tools such as `whoami`, `create_project`, `generate_secret`), use it for everything except building and deploying: projects, environments, env vars, secrets, service accounts, domains, deployment status, logs, stop and rollback. It works within what the user approved when they connected it; a refusal saying the connection's access doesn't cover something means ask the user, not retry.
+
+- Set random secrets with `generate_secret` and ask for user-held secrets with `request_secret`, so you never see their values. Don't put secrets in `set_env_var`.
+- `delete_project`, `delete_environment`, `request_secret` and `approve_cli_login` return a link. Give it to the user verbatim, then poll `get_confirmation_status`.
+- To deploy, run `rise login --device` (with `--scope` as below) and pass its code to `approve_cli_login` instead of asking the user to approve on `/device`. If the tool says the connection may not sign in CLIs, fall back to the device flow below.
+
+### 0a. Otherwise get access with `rise login --device`; the user approves it
 
 You act on Rise as the user, and only after they grant it on Rise's own web UI. Before the first command that talks to the backend, check whether the CLI is logged in (e.g. `rise project list`). If it reports no login or an expired token, log in with the device flow, asking for only the access the task needs. Do not use plain `rise login` (it waits for a browser callback on this machine):
 

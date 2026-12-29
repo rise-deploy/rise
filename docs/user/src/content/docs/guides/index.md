@@ -13,6 +13,7 @@ If you are new to Rise, start with [your first deployment](/docs/user-guide/gett
 - [Authenticating end users](/docs/guides/authenticating-end-users/) — add sign-in and validate application identity tokens.
 - [Choosing a build backend](/docs/guides/choosing-a-build-backend/) — compare Docker, Pack, and Railpack for your application.
 - [Using Rise with AI agents](/docs/guides/ai-app-builder/) — give a coding agent the context and tooling it needs to deploy your application.
+- [Connecting AI agents (MCP)](/docs/guides/mcp-connector/) — register Rise's MCP endpoint so an agent can set up and operate your projects after one browser sign-in.
 
 ## Builds and deployments
 

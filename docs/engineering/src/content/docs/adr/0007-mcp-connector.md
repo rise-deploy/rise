@@ -4,7 +4,9 @@ title: "ADR-0007: MCP Connector"
 
 ## Status
 
-**Proposed.** Date: 2026-11-09. Nothing is implemented.
+**Implemented.** Date: 2026-11-09. Phases 1–3 are implemented; see
+[Implementation notes](#implementation-notes) for where the implementation
+differs from the text below.
 
 Builds on [ADR-0006](./0006-scoped-cli-sessions.md): the connector reuses its
 permission names, presets, ceiling format and typed-API choke point. It adds
@@ -135,7 +137,7 @@ Claude Code (claude.ai, verified) wants to connect to Rise as niklas@…
 Access
   ( ) Full access — everything you can do, admin rights included
   (•) Restricted
-        my-app            [develop ▾]  view, logs, env-vars, configure …
+        my-app            [manage ▾]   view, logs, operate, env-vars, configure …
         my-app/staging    [read ▾]
         + add project / environment
 
@@ -194,7 +196,8 @@ is a grant capability rather than a ceiling entry:
   `operate` (§4.2), `env-vars`, `configure`, `service-accounts`,
   `project-admin`. It is `admin` without `deploy` and `secrets`, so it suits a
   connector that never deploys new code (§8). It is the default for created
-  projects. The consent page can lower it, for example to `develop`.
+  projects. The consent page can lower it to `read`. It can't raise it to a
+  preset that deploys.
 
 This is the one place where a grant's ceiling grows after consent. It grows
 only by projects that this grant itself created, and the user consented to
@@ -336,13 +339,13 @@ from the agent's own CLI from one an attacker sent. So every approval needs a
 human confirmation that goes to the user directly, not through the model:
 
 - **Clients that support URL-mode elicitation:** the tool asks the client to
-  open a Rise confirmation page (`/connect/cli-login/<id>`). It shows the
+  open a Rise confirmation page (`/connect/confirm/<id>`). It shows the
   requested access and the device authorization's origin: source IP, the
   CLI's user agent, and how long ago it started. The user confirms there in
   their own browser session.
 - **Other clients:** the tool result contains the same link and tells the
   agent to give it to the user. The tool then reports `pending`, and
-  `get_cli_login_status` polls. This is the existing `/device` approval page,
+  `get_confirmation_status` polls. This is the existing `/device` approval page,
   pre-filled.
 
 So consent-time authorization (the user allowed it once) is paired with
@@ -411,13 +414,13 @@ check itself happens in the typed API (§5).
 |---|---|---|
 | Session | `whoami` (user, grant's access and capabilities) | — |
 | Projects | `list_projects`, `get_project`, `create_project`, `update_project`, `delete_project` | `view`; §4.1; `project-admin` |
-| Teams | `list_my_teams` (to pick an owner) | — (create projects) |
+| Teams | `list_teams` (to pick an owner) | — (create projects) |
 | Environments | `list_environments`, `create_environment`, `update_environment`, `delete_environment` | `view`; `configure` |
 | Env vars | `list_env_vars` (secret values masked), `set_env_var`, `delete_env_var`, `generate_secret`, `request_secret` | `view`; `env-vars` |
 | Service accounts | `list_service_accounts`, `create_service_account`, `update_service_account`, `delete_service_account` | `view`; `service-accounts` |
 | Domains | `list_domains`, `add_domain`, `remove_domain` | `view`; `configure` |
 | Deployments | `list_deployments`, `get_deployment`, `get_deployment_logs`, `stop_deployment`, `stop_deployment_group`, `rollback_deployment` | `view`; `logs`; `operate` (§4.2; stopping a group is project-wide) |
-| CLI | `approve_cli_login`, `get_cli_login_status` | `cli_login` (§7) |
+| CLI | `approve_cli_login`, `get_confirmation_status` | `cli_login` (§7) |
 
 Tools take names, not UUIDs, as the CLI does. `create_project` returns the
 `rise.toml` that `rise project create` would write, so the agent can put it in
@@ -487,6 +490,43 @@ per-backend gaps, and the feature matrix in
 Every phase ships an e2e scenario that runs a real MCP client through
 authorization (PKCE, refresh, rotation and reuse, revocation) against the
 harness backend.
+
+## Implementation notes
+
+Where the implementation (`src/server/connector/`, the `/connect` pages in
+`frontend/`) refines or departs from the decision above:
+
+- **Confirmations use a link for every client.** Tools that need a human
+  confirmation (§7, §8, `delete_*`) return a `/connect/confirm/<id>` link and
+  a confirmation id; `get_confirmation_status` (for all of them, not only CLI
+  logins) reports `pending`, `confirmed`, `failed`, `denied` or `expired`. The
+  server doesn't issue URL-mode elicitation yet: in stateless Streamable HTTP
+  it needs the multi-round-trip form of protocol 2026-07-28. Links expire
+  after 15 minutes. The confirmation is carried out through the typed API as
+  the connector, so the grant's ceiling still bounds it.
+- **Connectors never deploy or read values, even on a full grant.**
+  `(create, Deployment)`, `(update, Deployment, status)`,
+  `(create, Deployment, registryCredentials)` and
+  `(get, EnvironmentVariable, value)` are refused for every connector scope.
+  The consent page hides `deploy` and `secrets` and the presets with them.
+- **Install-wide routes.** A connector reaches no full-access route except
+  `POST /projects`, and `GET /teams` to pick an owner, when it may create
+  projects. Only the user and their teams can own a project it creates.
+- **CLI login ceiling.** The approved CLI session holds the device login's own
+  request, which must fit the grant's `cli_login` ceiling and, for a
+  restricted grant, its projects. A login that asked for full access gets the
+  ceiling preset on the grant's projects; with a full grant and a preset
+  ceiling it has to ask for a scope. Its session carries `rise_grant` and is
+  valid only while the grant is live.
+- **Server-generated secrets** are a typed route,
+  `POST /projects/{p}/env/{key}/generate` (`(update, EnvironmentVariable)`),
+  usable by any session, not a connector-only path.
+- **Tests.** The flow is covered by in-process integration tests over the real
+  router (`src/server/connector/tests.rs`): discovery, registration, consent,
+  PKCE, single-use codes, refresh rotation and reuse, tool calls within and
+  outside a grant, project creation growing the grant, generated and entered
+  secrets, confirmations, and CLI hand-off ending with the grant. The e2e
+  scenario named under Phasing has not been written yet.
 
 ## Alternatives considered
 

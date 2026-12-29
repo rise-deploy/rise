@@ -123,6 +123,13 @@ details.
 
 Protected endpoints require `Authorization: Bearer <token>`. Missing or invalid tokens return 401.
 
+### AI agents (MCP connector)
+
+An MCP client such as Claude Code can connect to Rise directly, without a CLI
+login: you register `https://<rise>/mcp`, sign in, and choose what it may do on
+the **Connect an app** page. It never deploys or reads secret values, and you
+disconnect it from your profile. See [Connecting AI agents (MCP)](/docs/guides/mcp-connector/).
+
 ## Service Accounts (Workload Identity)
 
 Service accounts let CI/CD pipelines authenticate with Rise using short-lived OIDC tokens. Set `RISE_IDENTITY` to the service-account email; the CLI exchanges the provider's JWT for a Rise access token after Rise validates the issuer and configured claims.
