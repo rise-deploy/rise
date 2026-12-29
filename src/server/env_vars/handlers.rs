@@ -97,30 +97,61 @@ pub async fn set_project_env_var(
 
     let user = auth.user()?;
     ensure_project_access_or_admin(&state, user, &project).await?;
-    validate_env_var_key(&key)?;
-
-    // Normalize: when is_protected is omitted, infer from is_secret
-    // This preserves backward compatibility: secrets default to protected, plain vars default to unprotected
     let is_protected = payload.is_protected.unwrap_or(payload.is_secret);
+    store_project_env_var(
+        &state,
+        &project,
+        &key,
+        &payload.value,
+        payload.is_secret,
+        is_protected,
+        params.get("environment").map(String::as_str),
+    )
+    .await
+    .map(Json)
+}
+
+/// Validate, encrypt (for a secret) and store a project variable, project-wide
+/// or in `environment`. The caller has checked the user's access. The response
+/// is masked like every listing.
+pub(crate) async fn store_project_env_var(
+    state: &AppState,
+    project: &crate::db::models::Project,
+    key: &str,
+    value: &str,
+    is_secret: bool,
+    is_protected: bool,
+    environment: Option<&str>,
+) -> Result<EnvVarResponse, ServerError> {
+    validate_env_var_key(key)?;
 
     // Validate: is_protected requires is_secret (non-secrets cannot be "protected")
-    if is_protected && !payload.is_secret {
+    if is_protected && !is_secret {
         return Err(ServerError::bad_request(
             "Non-secret variables cannot be protected. Protection only applies to secrets.",
         ));
     }
 
     // IMPORTANT: If this is a secret, we must have an encryption provider
-    if payload.is_secret && state.encryption_provider.is_none() {
+    if is_secret && state.encryption_provider.is_none() {
         return Err(ServerError::bad_request(
             "Cannot store secret variables: no encryption provider configured",
         ));
     }
 
-    let environment_id = resolve_environment_id(&state.db_pool, project.id, &params).await?;
+    let environment_id = match environment {
+        Some(name) => Some(
+            db_environments::find_by_name(&state.db_pool, project.id, name)
+                .await
+                .internal_err("Failed to find environment")?
+                .ok_or_else(|| ServerError::not_found(format!("Environment '{name}' not found")))?
+                .id,
+        ),
+        None => None,
+    };
 
     // Encrypt the value if it's a secret
-    let value_to_store = if payload.is_secret {
+    let value_to_store = if is_secret {
         let provider = state
             .encryption_provider
             .as_ref()
@@ -128,21 +159,21 @@ pub async fn set_project_env_var(
 
         provider
             .encrypt(
-                &payload.value,
-                &EncryptionContext::project_env(project.id, environment_id, &key),
+                value,
+                &EncryptionContext::project_env(project.id, environment_id, key),
             )
             .await
             .internal_err("Failed to encrypt secret")?
     } else {
-        payload.value.clone()
+        value.to_string()
     };
 
     let env_var = db_env_vars::upsert_project_env_var(
         &state.db_pool,
         project.id,
-        &key,
+        key,
         &value_to_store,
-        payload.is_secret,
+        is_secret,
         is_protected,
         environment_id,
     )
@@ -153,7 +184,7 @@ pub async fn set_project_env_var(
         "Set environment variable '{}' for project '{}' (secret: {}, protected: {}). This will apply to new deployments only.",
         key,
         project.name,
-        payload.is_secret,
+        is_secret,
         is_protected
     );
 
@@ -169,8 +200,8 @@ pub async fn set_project_env_var(
         env_var.is_protected,
         None,
     );
-    response.environment = params.get("environment").cloned();
-    Ok(Json(response))
+    response.environment = environment.map(str::to_string);
+    Ok(response)
 }
 
 /// List all environment variables for a project

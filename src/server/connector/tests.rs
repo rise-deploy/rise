@@ -98,6 +98,25 @@ async fn harness(pool: PgPool) -> (Harness, crate::server::auth::browser_flow_te
         enabled: true,
         ..McpSettings::default()
     });
+    fixture.state.access_classes = Arc::new(
+        [(
+            "public".to_string(),
+            serde_json::from_value(json!({
+                "display_name": "Public",
+                "description": "Anyone",
+                "ingress_class": "nginx",
+                "access_requirement": "None",
+            }))
+            .unwrap(),
+        )]
+        .into(),
+    );
+    fixture.state.encryption_provider = Some(Arc::new(
+        crate::server::encryption::providers::local::LocalEncryptionProvider::new(
+            "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",
+        )
+        .unwrap(),
+    ));
     let state = fixture.state.clone();
     let app = Router::new()
         .nest("/api/v1", crate::server::api_router(&state))
@@ -405,4 +424,131 @@ async fn a_connector_may_not_be_granted_deploy(pool: PgPool) {
         )
         .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+fn tool_text(body: &Value) -> String {
+    body["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string()
+}
+
+#[sqlx::test]
+async fn a_connector_creates_and_configures_projects_it_may_manage(pool: PgPool) {
+    let (harness, fixture) = harness(pool).await;
+    // `demo` read-only; projects it creates get `manage`.
+    let tokens = connect(
+        &harness,
+        json!({
+            "access": {"kind": "restricted", "grants": [{"project": "demo", "preset": "read"}]},
+            "create_projects": "manage",
+        }),
+    )
+    .await;
+    let token = tokens["access_token"].as_str().unwrap();
+
+    let (_, body) = harness
+        .call_tool(token, "create_project", json!({"name": "agent-app"}))
+        .await;
+    let created = &body["result"]["structuredContent"];
+    assert_ne!(body["result"]["isError"], json!(true), "{body}");
+    assert_eq!(created["project"]["name"], json!("agent-app"), "{body}");
+    assert!(created["note"].is_null(), "{body}");
+    assert!(created["rise_toml"]
+        .as_str()
+        .unwrap()
+        .contains("name = \"agent-app\""));
+
+    // The grant grew: the new project is manageable at once.
+    let (_, body) = harness
+        .call_tool(
+            token,
+            "generate_secret",
+            json!({"project": "agent-app", "key": "SESSION_SECRET"}),
+        )
+        .await;
+    assert_ne!(body["result"]["isError"], json!(true), "{body}");
+    let generated = &body["result"]["structuredContent"];
+    assert_eq!(generated["is_secret"], json!(true), "{body}");
+    assert_eq!(generated["is_protected"], json!(true), "{body}");
+    assert_eq!(generated["replaced"], json!(false));
+    // The stored value is encrypted, and no response carries it.
+    let project = crate::db::projects::find_by_name(&fixture.state.db_pool, "agent-app")
+        .await
+        .unwrap()
+        .unwrap();
+    let stored = crate::db::env_vars::get_project_env_var(
+        &fixture.state.db_pool,
+        project.id,
+        "SESSION_SECRET",
+        None,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(stored.is_secret && stored.is_protected);
+    let plaintext = fixture
+        .state
+        .encryption_provider
+        .as_ref()
+        .unwrap()
+        .decrypt(
+            &stored.value,
+            &crate::server::encryption::EncryptionContext::project_env(
+                project.id,
+                None,
+                "SESSION_SECRET",
+            ),
+        )
+        .await
+        .unwrap();
+    assert_eq!(plaintext.len(), 43);
+    assert!(!body.to_string().contains(&plaintext));
+
+    // A second generation is refused unless it overwrites.
+    let (_, body) = harness
+        .call_tool(
+            token,
+            "generate_secret",
+            json!({"project": "agent-app", "key": "SESSION_SECRET"}),
+        )
+        .await;
+    assert_eq!(body["result"]["isError"], json!(true), "{body}");
+    assert!(tool_text(&body).contains("overwrite"), "{body}");
+
+    let (_, body) = harness
+        .call_tool(
+            token,
+            "set_env_var",
+            json!({"project": "agent-app", "key": "LOG_LEVEL", "value": "debug"}),
+        )
+        .await;
+    assert_ne!(body["result"]["isError"], json!(true), "{body}");
+    let (_, body) = harness
+        .call_tool(token, "list_env_vars", json!({"project": "agent-app"}))
+        .await;
+    let listed = body["result"]["structuredContent"].to_string();
+    assert!(
+        listed.contains("LOG_LEVEL") && listed.contains("SESSION_SECRET"),
+        "{body}"
+    );
+    assert!(!listed.contains(&plaintext));
+
+    // `demo` stays read-only: no variables, no rollback.
+    let (_, body) = harness
+        .call_tool(
+            token,
+            "set_env_var",
+            json!({"project": "demo", "key": "X", "value": "y"}),
+        )
+        .await;
+    assert_eq!(body["result"]["isError"], json!(true), "{body}");
+    let (_, body) = harness
+        .call_tool(
+            token,
+            "rollback_deployment",
+            json!({"project": "demo", "deployment_id": "20261027-100000"}),
+        )
+        .await;
+    assert_eq!(body["result"]["isError"], json!(true), "{body}");
 }

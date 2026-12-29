@@ -345,6 +345,9 @@ fn classify(method: &Method, path: &str) -> Rule {
         ("DELETE", "/projects/{project_id_or_name}/env/{key}") => {
             OnEnvVar(op(Delete, EnvironmentVariable))
         }
+        ("POST", "/projects/{project_id_or_name}/env/{key}/generate") => {
+            OnEnvVar(op(Update, EnvironmentVariable))
+        }
         ("GET", "/projects/{project_id_or_name}/env/{key}/value") => {
             OnEnvVar(sub(Get, EnvironmentVariable, Subresource::Value))
         }

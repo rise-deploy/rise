@@ -6,6 +6,8 @@
 //! attached, so a tool can do exactly what the grant and the user's own
 //! access allow, and nothing else. Tools take names, never UUIDs.
 
+mod write;
+
 use crate::server::connector::auth::ConnectorPrincipal;
 use crate::server::connector::dispatch::{query, segment, ApiError, Dispatcher};
 use crate::server::connector::oauth::grants::{access_of, expires_at};
@@ -118,7 +120,7 @@ impl RiseMcp {
         Self {
             state,
             dispatcher,
-            tool_router: Self::tool_router(),
+            tool_router: Self::tool_router() + Self::write_router(),
         }
     }
 
