@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 
 /// The presets the backend knows. Anything else in a `--scope` value is
 /// passed on as an individual permission for the backend to validate.
-const PRESETS: [&str; 4] = ["read", "deploy", "develop", "admin"];
+const PRESETS: [&str; 5] = ["read", "deploy", "develop", "manage", "admin"];
 
 /// The access request for `--scope` flags, or `None` for full access.
 ///

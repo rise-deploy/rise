@@ -5,6 +5,7 @@ import { Alert, Button, Field, Input, Select } from '../components/r-ui';
 export type Permission =
     | 'view'
     | 'logs'
+    | 'operate'
     | 'deploy'
     | 'env-vars'
     | 'secrets'
@@ -12,7 +13,7 @@ export type Permission =
     | 'service-accounts'
     | 'project-admin';
 
-export type Preset = 'read' | 'deploy' | 'develop' | 'admin';
+export type Preset = 'read' | 'deploy' | 'develop' | 'manage' | 'admin';
 
 export interface Grant {
     project: string;
@@ -27,6 +28,7 @@ export type AccessRequest = { kind: 'full' } | { kind: 'restricted'; grants: Gra
 const PERMISSIONS: { id: Permission; label: string; environment: boolean }[] = [
     { id: 'view', label: 'View', environment: true },
     { id: 'logs', label: 'Logs', environment: true },
+    { id: 'operate', label: 'Stop & roll back', environment: true },
     { id: 'deploy', label: 'Deploy', environment: true },
     { id: 'env-vars', label: 'Env vars', environment: true },
     { id: 'secrets', label: 'Read secrets', environment: true },
@@ -35,12 +37,29 @@ const PERMISSIONS: { id: Permission; label: string; environment: boolean }[] = [
     { id: 'project-admin', label: 'Project admin', environment: false },
 ];
 
-const PRESETS: Record<Preset, Permission[]> = {
+export const PRESETS: Record<Preset, Permission[]> = {
     read: ['view'],
-    deploy: ['view', 'logs', 'deploy'],
-    develop: ['view', 'logs', 'deploy', 'env-vars'],
+    deploy: ['view', 'logs', 'operate', 'deploy'],
+    develop: ['view', 'logs', 'operate', 'deploy', 'env-vars'],
+    manage: ['view', 'logs', 'operate', 'env-vars', 'configure', 'service-accounts', 'project-admin'],
     admin: PERMISSIONS.map((p) => p.id),
 };
+
+/** Presets that only apply to a whole project. */
+const PROJECT_ONLY_PRESETS: Preset[] = ['manage', 'admin'];
+
+const PRESET_LABELS: Record<Preset, string> = {
+    read: 'Read',
+    deploy: 'Deploy',
+    develop: 'Develop',
+    manage: 'Manage',
+    admin: 'Admin',
+};
+
+/** Deploying covers stopping and rolling back, so a set with `deploy` carries `operate`. */
+function withImplied(permissions: Permission[]): Permission[] {
+    return permissions.includes('deploy') && !permissions.includes('operate') ? [...permissions, 'operate'] : permissions;
+}
 
 /** One editable grant: a target and its permission set. */
 export interface GrantRow {
@@ -54,8 +73,8 @@ export function rowsFromRequest(access: AccessRequest): GrantRow[] {
     return access.grants.map((grant) => ({
         project: grant.project,
         environment: grant.environment ?? '',
-        permissions: Array.from(
-            new Set([...(grant.preset ? PRESETS[grant.preset] : []), ...(grant.permissions ?? [])]),
+        permissions: withImplied(
+            Array.from(new Set([...(grant.preset ? PRESETS[grant.preset] : []), ...(grant.permissions ?? [])])),
         ),
     }));
 }
@@ -94,12 +113,19 @@ export function AccessEditor({
     full,
     rows,
     onChange,
+    withoutDeploy = false,
 }: {
     requested: AccessRequest;
     full: boolean;
     rows: GrantRow[];
     onChange: (full: boolean, rows: GrantRow[]) => void;
+    /** Hide `deploy` and the presets that include it (an MCP connector can't deploy, ADR-0007 §8). */
+    withoutDeploy?: boolean;
 }) {
+    const permissionsShown = PERMISSIONS.filter((p) => !withoutDeploy || p.id !== 'deploy');
+    const presetsShown = (Object.keys(PRESETS) as Preset[]).filter(
+        (preset) => !withoutDeploy || !PRESETS[preset].includes('deploy'),
+    );
     const update = (index: number, patch: Partial<GrantRow>) =>
         onChange(
             full,
@@ -116,8 +142,8 @@ export function AccessEditor({
     const togglePermission = (index: number, permission: Permission) => {
         const row = rows[index];
         const permissions = row.permissions.includes(permission)
-            ? row.permissions.filter((p) => p !== permission)
-            : [...row.permissions, permission];
+            ? row.permissions.filter((p) => p !== permission && !(permission === 'operate' && p === 'deploy'))
+            : withImplied([...row.permissions, permission]);
         update(index, { permissions });
     };
     const deployAndSecrets = rows.some((row) => row.permissions.includes('deploy') && row.permissions.includes('secrets'));
@@ -179,10 +205,9 @@ export function AccessEditor({
                                                     if (value !== 'custom') update(index, { permissions: [...PRESETS[value as Preset]] });
                                                 }}
                                                 options={[
-                                                    { value: 'read', label: 'Read' },
-                                                    { value: 'deploy', label: 'Deploy' },
-                                                    { value: 'develop', label: 'Develop' },
-                                                    ...(environmentRow ? [] : [{ value: 'admin', label: 'Admin' }]),
+                                                    ...presetsShown
+                                                        .filter((p) => !environmentRow || !PROJECT_ONLY_PRESETS.includes(p))
+                                                        .map((p) => ({ value: p, label: PRESET_LABELS[p] })),
                                                     { value: 'custom', label: 'Custom' },
                                                 ]}
                                             />
@@ -196,7 +221,7 @@ export function AccessEditor({
                                     />
                                 </div>
                                 <div style={{ display: 'flex', gap: 14, flexWrap: 'wrap' }}>
-                                    {PERMISSIONS.filter((p) => !environmentRow || p.environment).map((permission) => (
+                                    {permissionsShown.filter((p) => !environmentRow || p.environment).map((permission) => (
                                         <label key={permission.id} style={{ display: 'flex', gap: 5, alignItems: 'center' }}>
                                             <input
                                                 type="checkbox"

@@ -27,7 +27,7 @@ use crate::server::auth::session_scope::MaybeSessionScope;
 use crate::server::error::{ServerError, ServerErrorExt};
 use crate::server::registry::ImageTagType;
 use crate::server::state::AppState;
-use rise_backend_auth::session_scope::{Kind, Operation, Verb};
+use rise_backend_auth::session_scope::{Kind, Operation, Subresource, Verb};
 use rise_backend_core::events::EventSeverity;
 
 /// A deployment group name: `default`, or lowercase alphanumeric segments joined
@@ -1091,6 +1091,44 @@ fn validate_resource_constraints(
 }
 
 /// POST /deployments - Create a new deployment
+/// Whether a create request only re-runs code that already ran in the target
+/// environment: it names a source deployment, overrides nothing that changes
+/// what runs or what it can reach, and the source was healthy in that same
+/// environment.
+fn overrides_nothing(payload: &CreateDeploymentRequest) -> bool {
+    payload.image.is_none()
+        && !payload.push_image
+        && payload.containers.is_none()
+        && payload.routes.is_empty()
+        && payload.env_overrides.is_empty()
+        && payload.identity_audiences.is_none()
+        && payload.http_port.is_none()
+        && payload.replicas.is_none()
+        && payload.cpu.is_none()
+        && payload.memory.is_none()
+}
+
+async fn is_rollback(
+    state: &AppState,
+    payload: &CreateDeploymentRequest,
+    project_id: uuid::Uuid,
+    environment_id: uuid::Uuid,
+) -> Result<bool, ServerError> {
+    let Some(source_id) = payload.from_deployment.as_deref() else {
+        return Ok(false);
+    };
+    if !overrides_nothing(payload) {
+        return Ok(false);
+    }
+    let source =
+        db_deployments::find_by_project_and_deployment_id(&state.db_pool, project_id, source_id)
+            .await
+            .internal_err("Failed to find source deployment")?;
+    Ok(source.is_some_and(|source| {
+        source.environment_id == environment_id && source.first_healthy_at.is_some()
+    }))
+}
+
 pub async fn create_deployment(
     State(state): State<AppState>,
     auth: AuthContext,
@@ -1258,10 +1296,18 @@ pub async fn create_deployment(
             })?;
     }
 
-    // A scoped session deploys only into the environments it covers.
+    // A scoped session deploys only into the environments it covers. A
+    // rollback (ADR-0007 §4.2) needs only `(create, Deployment, rollback)`,
+    // which `operate` holds without `deploy`.
     if let Some(scope) = &scope {
+        let operation =
+            if is_rollback(&state, &payload, project.id, resolved_environment.id).await? {
+                Operation::sub(Verb::Create, Kind::Deployment, Subresource::Rollback)
+            } else {
+                Operation::new(Verb::Create, Kind::Deployment)
+            };
         scope.require(
-            Operation::new(Verb::Create, Kind::Deployment),
+            operation,
             &project.name,
             Some(resolved_environment.name.as_str()),
         )?;
@@ -3719,13 +3765,52 @@ fn default_log_count_step_seconds() -> i64 {
 
 #[cfg(test)]
 mod tests {
+
+    fn rollback_request(extra: serde_json::Value) -> CreateDeploymentRequest {
+        let mut request = serde_json::json!({"project": "app", "from_deployment": "20260101-0000"});
+        request
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        serde_json::from_value(request).unwrap()
+    }
+
+    #[test]
+    fn a_plain_redeploy_overrides_nothing() {
+        assert!(overrides_nothing(&rollback_request(serde_json::json!({}))));
+        // Where it lands and how long it lives don't change what runs.
+        assert!(overrides_nothing(&rollback_request(
+            serde_json::json!({"group": "default", "expires_in": "2h"})
+        )));
+    }
+
+    #[test]
+    fn anything_that_changes_what_runs_is_not_a_rollback() {
+        for extra in [
+            serde_json::json!({"image": "nginx"}),
+            serde_json::json!({"push_image": true}),
+            serde_json::json!({"http_port": 9000}),
+            serde_json::json!({"replicas": 3}),
+            serde_json::json!({"cpu": "1"}),
+            serde_json::json!({"memory": "1Gi"}),
+            serde_json::json!({"env_overrides": [{"key": "A", "value": "b"}]}),
+            serde_json::json!({"identity_audiences": {"token": "https://example.com"}}),
+            serde_json::json!({"containers": []}),
+        ] {
+            assert!(
+                !overrides_nothing(&rollback_request(extra.clone())),
+                "{extra}"
+            );
+        }
+    }
     use super::{
         check_log_containers, is_addressable_group_name, is_valid_group_name,
-        normalize_env_override_is_protected, resolve_resource_check_inputs, validate_env_override,
-        validate_env_override_key, validate_identity_audiences, validate_log_stream_query,
-        validate_reported_attributes, LogStreamParams, MAX_REPORTED_ATTRIBUTES_BYTES,
+        normalize_env_override_is_protected, overrides_nothing, resolve_resource_check_inputs,
+        validate_env_override, validate_env_override_key, validate_identity_audiences,
+        validate_log_stream_query, validate_reported_attributes, LogStreamParams,
+        MAX_REPORTED_ATTRIBUTES_BYTES,
     };
-    use crate::server::deployment::models::{ContainerSpec, EnvOverride};
+    use crate::server::deployment::models::{ContainerSpec, CreateDeploymentRequest, EnvOverride};
     use axum::http::StatusCode;
     use std::collections::BTreeMap;
 
