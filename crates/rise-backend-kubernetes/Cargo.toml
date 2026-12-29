@@ -26,7 +26,8 @@ rise-backend-auth = { path = "../rise-backend-auth" }
 rise-backend-core = { path = "../rise-backend-core" }
 rise-deployment-spec = { workspace = true }
 rise-runtime-sync = { path = "../rise-runtime-sync" }
-rustls = { version = "0.23", features = ["ring"] }
+rand = { workspace = true }
+rustls = "0.23"
 schemars = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -34,6 +35,7 @@ sha2 = { workspace = true }
 # `PgPool` only, for the identity-refresh leader lease. This crate opens no
 # connection and runs no query -- all persistence goes through `DeploymentStore`.
 sqlx = { workspace = true }
+subtle = "2.6.1"
 tokio = { workspace = true }
 tokio-util = "0.7"
 tracing = { workspace = true }

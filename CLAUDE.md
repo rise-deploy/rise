@@ -328,8 +328,9 @@ which also supplies release notes, Markdown exports, and the deprecation registe
   YAML and release page and clears `unreleased.yaml`. Release candidates have
   no separate changelog document.
 - Planned operator-facing changes, deferred finalization, and known limitations
-  awaiting a fix are filed as `rollout-gate` issues and listed in
-  `docs/engineering/src/data/changelog/planned.yaml`. Set `targetVersion` only
+  awaiting a fix are listed in
+  `docs/engineering/src/data/changelog/planned.yaml`, each linking the issue
+  that tracks it. Set `targetVersion` only
   for an intended full release. When the work merges, move its entry to
   `unreleased.yaml`, retain its `id`, and remove `targetVersion`.
 - Deprecation lifecycle entries use `type: deprecation`, a stable `feature`, and
@@ -340,8 +341,8 @@ which also supplies release notes, Markdown exports, and the deprecation registe
   in-flight architectural workstream (its numbered sections: generic resource and
   authorization foundation, Rise-issued authentication and token issuance,
   subresource execution, typed-object migration, external controllers and
-  multi-org routing, codebase decomposition); open PRs and `rollout-gate`
-  issues show live status. Don't create new
+  multi-org routing, codebase decomposition); open PRs and the planned
+  changelog show live status. Don't create new
   `<TOPIC>_PLAN.md` / `<TOPIC>_ROADMAP.md` files.
   `ROADMAP.md` §2's *Authentication entry points* table lists every way a
   credential enters Rise and whether it stays or retires; update it with any

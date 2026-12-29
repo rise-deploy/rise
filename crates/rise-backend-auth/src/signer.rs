@@ -178,13 +178,13 @@ impl RiseTokenSigner {
             tracing::info!("Using pre-configured RS256 private key, deriving public key");
 
             use rsa::pkcs8::{DecodePrivateKey, EncodePublicKey};
-            use rsa::RsaPrivateKey;
+            use rsa::PrivateKey;
 
-            let private_key = RsaPrivateKey::from_pkcs8_pem(private_pem).map_err(|e| {
+            let private_key = PrivateKey::from_pkcs8_pem(private_pem).map_err(|e| {
                 JwtSignerError::RsaKeyError(format!("Invalid RS256 private key PEM: {}", e))
             })?;
 
-            let public_key = rsa::RsaPublicKey::from(&private_key);
+            let public_key = rsa::PublicKey::from(&private_key);
             let public_key_pem = public_key
                 .to_public_key_pem(rsa::pkcs8::LineEnding::LF)
                 .map_err(|e| JwtSignerError::PemError(e.to_string()))?;
@@ -203,14 +203,12 @@ impl RiseTokenSigner {
             tracing::warn!("No RS256 keys configured - generating new key pair. JWTs will be invalidated on restart. Configure rs256_private_key_pem to persist keys.");
 
             use rsa::pkcs8::{EncodePrivateKey, EncodePublicKey};
-            use rsa::rand_core::OsRng;
-            use rsa::{RsaPrivateKey, RsaPublicKey};
+            use rsa::{PrivateKey, PublicKey};
 
-            let mut rng = OsRng;
             let bits = 2048;
-            let private_key = RsaPrivateKey::new(&mut rng, bits)
+            let private_key = PrivateKey::new(&mut rand::rng(), bits)
                 .map_err(|e| JwtSignerError::RsaKeyError(e.to_string()))?;
-            let public_key = RsaPublicKey::from(&private_key);
+            let public_key = PublicKey::from(&private_key);
 
             // Encode keys to PEM format
             let private_key_pem = private_key
@@ -268,14 +266,14 @@ impl RiseTokenSigner {
     pub fn generate_jwks(&self) -> Result<serde_json::Value, JwtSignerError> {
         // Parse the public key to extract n and e components
         use rsa::pkcs8::DecodePublicKey;
-        use rsa::RsaPublicKey;
+        use rsa::PublicKey;
 
-        let public_key = RsaPublicKey::from_public_key_pem(&self.rs256_public_key_pem)
+        let public_key = PublicKey::from_public_key_pem(&self.rs256_public_key_pem)
             .map_err(|e| JwtSignerError::PemError(e.to_string()))?;
 
         // Extract n (modulus) and e (exponent) as base64url (RFC 7515 standard for JWK)
-        let n = BASE64URL.encode(public_key.n().to_bytes_be());
-        let e = BASE64URL.encode(public_key.e().to_bytes_be());
+        let n = BASE64URL.encode(public_key.n_bytes());
+        let e = BASE64URL.encode(public_key.e_bytes());
 
         Ok(serde_json::json!({
             "keys": [{

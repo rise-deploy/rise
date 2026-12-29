@@ -42,3 +42,11 @@ NOTE: PostgreSQL major version upgrades require a data migration step.
   To upgrade, set postgresql.upgrade.enabled=true and run 'helm upgrade'.
   See the project's docs/upgrading-postgresql.md for the full procedure.
 {{- end }}
+{{- if and .Values.metacontroller.enabled .Values.metacontroller.webhookToken.enabled (not (include "rise.webhookTokenSupported" .)) }}
+
+WARNING: The Metacontroller CRDs in this cluster are older than 4.16, so Metacontroller
+cannot send the webhook token and Rise identifies it by pod IP alone. That fails when
+cluster networking rewrites source addresses. Helm does not upgrade CRDs: apply those of
+the Metacontroller version you run, then run `helm upgrade` again. See
+https://rise-deploy.github.io/rise/operator/kubernetes/operations/
+{{- end }}

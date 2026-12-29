@@ -477,6 +477,11 @@
               "minimum": 0,
               "type": "integer"
             },
+            "metacontroller_webhook_token_secret": {
+              "default": "",
+              "description": "Secret, as \"<namespace>/<name>\", holding the bearer token that\nauthenticates Metacontroller's webhook calls under the key `token`.\nRise creates it with a random token when it does not exist. Calls\ncarrying the token are accepted from any source IP; calls without it\nmust come from a live metacontroller pod IP. Empty disables the token.",
+              "type": "string"
+            },
             "namespace_annotations": {
               "additionalProperties": {
                 "type": "string"
@@ -704,6 +709,14 @@
             "traefik_certresolver": {
               "default": null,
               "description": "Optional Traefik certresolver name. When set, routers get\n`tls=true` + `tls.certresolver=<name>` labels for automatic TLS.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "traefik_config_secret": {
+              "default": null,
+              "description": "Shared secret protecting the Traefik HTTP-provider endpoint\n(`GET /internal/traefik/config` on port 3001). When set, requests must\ncarry `Authorization: Bearer <secret>` and are answered `401` otherwise;\nconfigure Traefik with\n`--providers.http.headers.Authorization=\"Bearer <secret>\"`. When unset\nthe endpoint is unauthenticated and must be kept off untrusted\nnetworks. At least 16 characters, no whitespace.",
               "type": [
                 "string",
                 "null"
@@ -980,6 +993,14 @@
             "traefik_certresolver": {
               "default": null,
               "description": "Optional Traefik certresolver name for automatic TLS.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "traefik_config_secret": {
+              "default": null,
+              "description": "Shared secret protecting the Traefik HTTP-provider endpoint\n(`GET /internal/traefik/config` on port 3001). When set, requests must\ncarry `Authorization: Bearer <secret>` and are answered `401` otherwise;\nconfigure Traefik with\n`--providers.http.headers.Authorization=\"Bearer <secret>\"`. When unset\nthe endpoint is unauthenticated and must be kept off untrusted\nnetworks. At least 16 characters, no whitespace.",
               "type": [
                 "string",
                 "null"

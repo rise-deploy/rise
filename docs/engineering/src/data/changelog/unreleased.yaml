@@ -4,9 +4,48 @@ introduction: |-
 groups:
   - id: security-and-upgrade-guidance
     title: Security and upgrade guidance
-  - id: known-release-candidate-limitations
-    title: Known release-candidate limitations
+  - id: known-limitations
+    title: Known limitations
 changes:
+  - id: metacontroller-webhook-token
+    title: Metacontroller authenticates to Rise with a token
+    group: security-and-upgrade-guidance
+    type: fix
+    impact: configuration
+    backends: [kubernetes]
+    details: |-
+      Rise rejected valid Metacontroller webhook calls with `403` when the
+      cluster network rewrote source addresses, for example between nodes.
+      Rise now generates a bearer token in a Secret in its release namespace,
+      and Metacontroller sends it with every call. Calls without the token are
+      still checked against live Metacontroller pod IPs. The chart grants Rise
+      `create` on Secrets in the release namespace and `get` on the token Secret.
+    action: |-
+      Helm does not upgrade CRDs. If the release was first installed with Rise
+      0.22 or earlier, apply the bundled Metacontroller version's CRDs and run
+      `helm upgrade` again to turn the token on (see the Kubernetes operations
+      guide); until then Rise relies on the pod-IP check. If you run your own
+      Metacontroller, it needs version 4.16 or newer to send the token and `get`
+      on the token Secret; when rendering the chart without cluster access, set
+      `metacontroller.webhookToken.enabled: false` for an older one.
+      Once the token is on, you can remove any node pinning you added to work
+      around the `403`.
+  - id: split-ingress-names
+    title: Ingress names no longer collide between deployment groups
+    group: security-and-upgrade-guidance
+    type: fix
+    impact: none
+    backends: [kubernetes]
+    details: |-
+      Routes with different `access` levels are split into Ingresses named like
+      `<group>-acc-public`, which could be the name of another deployment
+      group's Ingress, and could exceed 63 characters. Only the Ingresses of
+      groups whose own name ends in `-acc-public`, `-acc-auth`, `-acc-member`
+      or `-custom-domains`, and names over 63 characters, are renamed.
+      Metacontroller replaces those once after the upgrade, which briefly
+      interrupts their routes. If two groups of a project still need the same
+      Kubernetes resource with different contents, the sync now fails with an
+      error naming it instead of silently applying one of them.
   - id: trusted-proxy-client-ip
     title: Forwarded client addresses are honoured only from trusted proxies
     group: security-and-upgrade-guidance
@@ -278,7 +317,7 @@ changes:
       `RUST_LOG=info,rise::auth::idtoken=trace`. Directives such as
       `rise::server::auth=debug` or `rise::cli::login::token_utils=debug` no longer
       show them.
-  - id: upcoming-001
+  - id: path-based-app-urls-removed
     title: Path-based app URLs are no longer supported.
     action: |-
       Switch to subdomain ingress templates and configure wildcard DNS and certificates before upgrading.
@@ -294,7 +333,7 @@ changes:
       collided outright. Switch to subdomain templates such as
       `{project_name}.apps.example.com` with a wildcard DNS record and
       certificate before upgrading; app URLs change accordingly.
-  - id: upcoming-002
+  - id: kubernetes-groups-without-own-host-unrouted
     title: Kubernetes no longer routes a group that has no host of its own.
     backends: [ kubernetes ]
     details: |-
@@ -307,7 +346,7 @@ changes:
       longer advertises a URL for it: its `primary_url` is empty and its
       containers get no `RISE_APP_URL`. Point an environment at the group, or
       configure a staging template, to route it.
-  - id: upcoming-003
+  - id: preview-hostnames-double-dash
     title: Preview hostnames join the project with `--`.
     action: |-
       Use exactly `--` between the project name and deployment-group or environment name in preview templates.
@@ -333,7 +372,7 @@ changes:
         can still collide: find them with
         `SELECT name FROM projects WHERE name LIKE '%--%';`. Docker and ECS
         route a host claimed by two projects to the older one only.
-  - id: upcoming-004
+  - id: kubernetes-ecs-busl-license
     title: The Kubernetes and ECS backends are now licensed under BUSL-1.1.
     action: |-
       Review the Kubernetes and ECS production licensing requirements before upgrading.
@@ -353,7 +392,7 @@ changes:
       scanners will still report the image as BUSL-1.1. Nothing changes at
       runtime. See
       [`LICENSING.md`](https://github.com/rise-deploy/rise/blob/develop/LICENSING.md).
-  - id: upcoming-005
+  - id: kubernetes-1-32-minimum
     title: Kubernetes 1.32 is the minimum supported version.
     action: |-
       Upgrade the cluster to Kubernetes 1.32 or newer before upgrading Rise.
@@ -366,7 +405,7 @@ changes:
       clusters. Upgrade the cluster to 1.32 or newer before upgrading Rise. The
       minimum follows the oldest version Rise's Kubernetes client types support and
       will keep rising with them.
-  - id: upcoming-006
+  - id: deployments-belong-to-environment
     title: Every deployment belongs to an environment.
     action: |-
       Review environment assignments and stop deployments in environments you intend to delete.
@@ -383,7 +422,7 @@ changes:
       environments you plan to delete if you want that history gone, and expect
       environment-less deployments to show up under an environment afterwards.
       The workload identity `sub` no longer carries `env:<null>`.
-  - id: upcoming-007
+  - id: docker-ecs-route-every-deployment-group
     title: Docker/ECS route every active deployment group, each on its own hosts.
     action: |-
       Check warnings for custom domains that conflict with default ingress patterns before upgrading Docker or ECS.
@@ -401,7 +440,7 @@ changes:
       Docker/ECS. A deployment whose stored container/route data does not decode
       now fails the whole snapshot, and Traefik keeps its last good config until the
       row is fixed.
-  - id: upcoming-008
+  - id: cli-login-ipv4-loopback-callback
     title: CLI browser login requires numeric IPv4 loopback callbacks.
     action: |-
       Register the three numeric IPv4 loopback callback URLs on your identity provider before upgrading the CLI.
@@ -417,7 +456,7 @@ changes:
       these numeric CLI callbacks. CLIs that redirect to `localhost` cannot use
       browser login with those configurations; upgrade the CLI alongside the
       configuration, or use `rise login --device`.
-  - id: upcoming-009
+  - id: device-login-served-by-rise
     title: "`rise login --device` is served by Rise, not the IdP."
     impact: configuration
     details: |-
@@ -428,7 +467,7 @@ changes:
       The bundled Dex config drops `urn:ietf:params:oauth:grant-type:device_code`.
       Existing CLIs keep working: the endpoints and responses are unchanged. Migration
       `20260924000001` adds the `device_authorizations` table.
-  - id: upcoming-010
+  - id: user-resources-and-rise-uid
     title: User logins resolve to `User` resources; sessions carry `rise_uid`.
     action: |-
       Sign in again to use the generic resource API and verify the exact configured issuer.
@@ -458,7 +497,7 @@ changes:
         typed user to the `User` resource it last logged in as.
       - Operator standing is unchanged: still `auth.operator_users` /
         `auth.operator_idp_groups`, matched against the login's typed user.
-  - id: upcoming-011
+  - id: controllers-are-rbac-principals
     title: Controllers are RBAC principals; `auth.controllers` and the status/finalizer allowlist are removed.
     action: |-
       Create Controller and ControllerTrustPolicy resources, grant RBAC permissions, and re-exchange cached controller tokens.
@@ -498,7 +537,7 @@ changes:
       See [Authentication & Tokens — Controllers](/operator-docs/authentication/#controllers)
       and [Controller authorization](/operator-docs/resources/api/#controller-authorization)
       for the full setup.
-  - id: upcoming-012
+  - id: resource-api-token-subresource
     title: "Generic resource API: the `token` subresource on `ServiceAccount` and `Controller`."
     type: feature
     details: |-
@@ -520,7 +559,7 @@ changes:
       restart and across replicas exactly as it already does ingress and workload
       tokens. The typed-table exchange at `POST /api/v1/auth/token` and the CLI
       are unchanged. See [Authentication & Tokens](/operator-docs/authentication/#identity-rs256--the-token-subresource).
-  - id: upcoming-013
+  - id: ecs-workload-identity
     title: "ECS: workload identity."
     action: |-
       Set the identity-agent image and ensure the workload execution role can pull it.
@@ -552,7 +591,7 @@ changes:
       - `identity_token_ttl_seconds` is now env-driven on ECS
         (`RISE_IDENTITY_TOKEN_TTL_SECONDS`), and `rise-ecs` exposes it along with
         `identity_exchange_url`.
-  - id: upcoming-014
+  - id: workload-token-exchange-rate-limiter
     title: The workload identity token-exchange endpoint has its own rate limiter.
     impact: configuration
     details: |-
@@ -563,7 +602,7 @@ changes:
       (`per_deployment_max`/`per_deployment_window_secs`, default 500 per 60 s;
       `rejected_per_ip_max`/`rejected_per_ip_window_secs`, default 50 per 60 s).
       `server.oauth_rate_limit` no longer applies to this endpoint.
-  - id: upcoming-015
+  - id: workload-token-lifetime-cap
     title: One lifetime cap for workload identity tokens; `server.workload_token_max_ttl_seconds` is removed.
     action: |-
       Remove `server.workload_token_max_ttl_seconds` and set `identity_token_ttl_seconds` to the required limit.
@@ -579,7 +618,7 @@ changes:
       `server.workload_token_max_ttl_seconds` is set, rather than silently
       lengthening tokens you had capped: remove the key and set
       `identity_token_ttl_seconds` to the lifetime you want.
-  - id: upcoming-016
+  - id: ecs-capacity-and-network-convergence
     title: "ECS: a `capacity` setting, and service network configuration now converges."
     impact: configuration
     backends: [ ecs ]
@@ -617,7 +656,7 @@ changes:
       Changing `capacity` on an existing install does **not** move running services;
       ECS cannot. Each project picks it up on its next deployment, and until then the
       mismatch is logged once per service per tick.
-  - id: upcoming-017
+  - id: rise-ecs-terraform-write-only-secrets
     title: Terraform requirements and write-only secret state for `rise-ecs`.
     action: |-
       Use Terraform 1.11+ and AWS provider 6.50+; review readable secret permissions for the first plan.
@@ -631,7 +670,7 @@ changes:
       refreshes the readable attributes; use `terraform plan -refresh=false` when
       the plan identity intentionally cannot call `secretsmanager:GetSecretValue`.
       After the first apply, normal refresh uses `ListSecretVersionIds`.
-  - id: upcoming-018
+  - id: ecr-registry-host
     title: Config change — `registry.registry_host` for ECR.
     impact: configuration
     details: |-
@@ -640,7 +679,7 @@ changes:
       `<account_id>.dkr.ecr.<region>.amazonaws.com`), for FIPS or dual-stack ECR
       endpoints and ECR-compatible emulators. `RISE_ECR_REGISTRY_HOST` on ECS;
       `ecr_registry_host` in `rise-ecs`. Unset keeps the current behavior.
-  - id: upcoming-019
+  - id: rise-ecs-route53-zone
     title: Breaking (release candidates) — `rise-ecs` takes `route53_zone`, not `route53_zone_id`.
     action: |-
       Supply the `route53_zone` object to the `rise-ecs` module.
@@ -652,7 +691,7 @@ changes:
       "Invalid count argument". Replace `route53_zone_id = "Z..."` with
       `route53_zone = { zone_id = "Z..." }`, or pass the zone resource or data
       source itself. The records keep their addresses; nothing is recreated.
-  - id: upcoming-020
+  - id: rise-ecs-stable-secret-versions
     title: "`rise-ecs` secret versions stop changing on every plan."
     backends: [ ecs ]
     details: |-
@@ -661,7 +700,7 @@ changes:
       to store exactly, so every `terraform plan` replaced all four secret versions.
       The next apply updates each one a final time, with the same value; after that
       they stay put. Nothing to do.
-  - id: upcoming-021
+  - id: ecs-runtime-log-group
     title: ECS runtime log access names the exact log group.
     action: |-
       Grant the exact ECS runtime log-group permissions through the platform contract.
@@ -673,14 +712,14 @@ changes:
       `FilterLogEvents`/`StartLiveTail` on the wildcard-suffixed and bare log-group
       ARNs those APIs require. Set it to the same value as
       `rise-ecs.log_group_name`.
-  - id: upcoming-022
+  - id: traefik-ecs-container-health
     title: Rise Traefik reports ECS container health.
     backends: [ ecs ]
     details: |-
       The task definition runs
       Traefik's health command against its dedicated ping entrypoint, so ECS reports
       `HEALTHY` or `UNHEALTHY` instead of `UNKNOWN`.
-  - id: upcoming-023
+  - id: idp-group-prefixes
     title: Config change — login-time IdP group prefixes.
     impact: configuration
     details: |-
@@ -689,14 +728,14 @@ changes:
       canonical names. Invalid claim values are skipped, and excluded memberships
       are removed on the user's next login. ECS and Docker installs can supply the
       prefixes as a comma-separated `RISE_IDP_GROUP_SYNC_PREFIXES` value.
-  - id: upcoming-024
+  - id: snowflake-unencrypted-pem-keys
     title: Snowflake private-key authentication accepts unencrypted PEM keys.
     type: feature
     details: |-
       Rise
       converts unencrypted PKCS#8 and RSA PKCS#1 keys to encrypted PKCS#8 in memory
       for the connector. The generated passphrase is not persisted.
-  - id: upcoming-025
+  - id: deployment-event-log
     title: The Pods tab is gone, and a deployment's history is now an event log.
     details: |-
       Every backend used to write a Kubernetes-shaped `pod_status` snapshot into
@@ -725,7 +764,7 @@ changes:
         existing rows. It rewrites every deployment row that has them, so on a large
         install expect the migration to take proportionally longer; it runs inside
         the usual startup transaction.
-  - id: upcoming-026
+  - id: deployment-history-retention
     title: Config change — deployment history retention.
     impact: configuration
     details: |-
@@ -751,7 +790,7 @@ changes:
       Both passes run hourly on the elected leader. Deletion is batched, so the
       first run after enabling it works through a backlog over several hours rather
       than in one transaction.
-  - id: upcoming-027
+  - id: docker-non-public-restart-on-upgrade
     title: Docker installs restart the containers of non-public projects once, on the first reconcile after upgrade.
     backends: [ docker ]
     details: |-
@@ -767,7 +806,7 @@ changes:
       container is recreated once to pick it up. Only projects whose access class
       is `Authenticated` or `Member` carry the label at all; public projects have no
       middleware and are untouched. No action is required.
-  - id: upcoming-028
+  - id: kubernetes-pod-restart-on-upgrade
     title: Kubernetes installs restart every pod once, on the first reconcile after upgrade.
     backends: [ kubernetes ]
     details: |-
@@ -780,7 +819,7 @@ changes:
       rise.dev/project-uuid=...`); it does not by itself make a project rename safe
       there, since the `RiseProject` CRD's own identity is still derived from the
       project name. No action is required beyond expecting the restart.
-  - id: upcoming-029
+  - id: resource-api-authorized-not-operator-gated
     title: Action required if you granted generic resource API access by adding people to `auth.operator_users` — the API is now authorized, not operator-gated.
     action: |-
       Review bindings for generic resource API access; typed API admin configuration does not grant this access.
@@ -930,7 +969,7 @@ changes:
 
       No migration and no backfill runs, and no configuration changes.
       `auth.operator_users` and `auth.operator_idp_groups` keep their meaning.
-  - id: upcoming-030
+  - id: org-rolebinding-subject-scope
     title: Action required if you author org `RoleBinding`s — subject bounded to its own Organization
     action: |-
       Find and delete or correct RoleBindings whose subject names another Organization.
@@ -970,7 +1009,7 @@ changes:
       against the parent Organization before storage, so `group:platform` under
       `acme` stores `group:acme/platform`. Absolute subjects are unchanged, and
       `PlatformRoleBinding` still takes absolute subjects only.
-  - id: upcoming-031
+  - id: seeded-baseline-authorization-policy
     title: No action required — seeded baseline authorization policy
     details: |-
       . Startup now
@@ -993,7 +1032,7 @@ changes:
       definition, something wrote to `resource_store.resources` directly; the error
       names the row and the fix is to delete it and restart. No migration and no
       backfill runs.
-  - id: upcoming-032
+  - id: ecs-terraform-modules
     title: Config change — Terraform modules for Amazon ECS
     type: feature
     impact: configuration
@@ -1008,7 +1047,7 @@ changes:
       infrastructure you already run. Purely additive: nothing changes for an
       existing install that does not set `enable_ecs`. See
       [Terraform](/operator-docs/ecs/terraform/).
-  - id: upcoming-033
+  - id: terraform-aws-provider-6
     title: Action required if you pin the AWS provider below 6.0 — the Terraform modules
     action: |-
       Move pinned AWS providers to 6.x.
@@ -1029,14 +1068,14 @@ changes:
       provider majors change resource schemas. Stating a floor we do not verify
       invites a confusing failure inside the module rather than a clear one at
       `terraform init`. If you pin 4.x or 5.x, move to 6.x.
-  - id: upcoming-034
+  - id: terraform-version-pin
     title: No action required — Terraform pin.
     details: |-
       The repo's toolchain pin moves from
       1.9.8 to 1.15.9 (`mise.toml`). It affects contributors running
       `mise run terraform:check`, not installs: the modules still declare
       `required_version >= 1.5.0`, and all 18 module tests pass on the new version.
-  - id: upcoming-035
+  - id: resource-labels
     title: No action required — generic resource labels
     type: feature
     details: |-
@@ -1047,7 +1086,7 @@ changes:
       grammar that policy `labelSelector` keys already use; values are capped at 63
       bytes. A key becomes access-relevant only once a policy binding selects on it,
       and writing such a key then passes the write-time grant gate.
-  - id: upcoming-036
+  - id: identity-resource-activation
     title: Action required if conflicts exist — identity resource activation
     action: |-
       Check identity-resource activation conflicts and resolve them before upgrading.
@@ -1071,7 +1110,7 @@ changes:
       runs in one transaction, so an upgrade rejected by the audit leaves the
       database exactly as it was — clean up the conflicts it names under the
       previous Rise version and retry.
-  - id: upcoming-037
+  - id: admin-operator-roles-by-idp-group
     title: Config change — admin and Operator roles by IdP group
     impact: configuration
     details: |-
@@ -1095,7 +1134,7 @@ changes:
       allowed group and grant themselves access. Group membership refreshes at login,
       so revoking a group in the IdP takes effect on the user's next login (or the next
       Entra active sync).
-  - id: upcoming-038
+  - id: custom-idp-group-claim
     title: Config change — custom IdP group claim
     impact: configuration
     details: |-
@@ -1104,7 +1143,7 @@ changes:
       `groups`, preserving existing behavior. AWS Cognito operators can set it to
       `cognito:groups` (or set `OIDC_GROUP_CLAIM=cognito:groups` in the standalone
       Docker deployment).
-  - id: upcoming-039
+  - id: policy-resource-activation
     title: Action required if conflicts exist — policy resource activation
     action: |-
       Check policy-resource activation conflicts and resolve them before upgrading.
@@ -1126,7 +1165,7 @@ changes:
       `RoleBinding` now grants access. Bindings are validated at write time, so creating one requires its `roleRef` target, its
       `scope` target, and any literal `subject` it names to already exist — create
       the Role before the RoleBinding that references it.
-  - id: upcoming-040
+  - id: docker-workload-identity
     title: Behavior change — workload identity on the Docker backend
     backends: [ docker ]
     details: |-
@@ -1142,7 +1181,7 @@ changes:
       self-heals already-running containers that lack them on the next reconcile, so
       apps running before the upgrade pick up their identity material without a
       redeploy (mirroring the Kubernetes controller re-establishing it on each sync).
-  - id: upcoming-041
+  - id: kubernetes-workload-token-refresh
     title: Behavior change — workload identity token refresh on Kubernetes
     backends: [ kubernetes ]
     details: |-
@@ -1162,7 +1201,7 @@ changes:
       so this closes the gap on Kubernetes. The per-project re-mint due time is
       tracked on the `RiseProject` CR's `status.identityRefreshDueAt` (written by the
       sync webhook), so there is no deployments-table schema change.
-  - id: upcoming-042
+  - id: raw-external-token-deprecation
     title: Action required — raw external token deprecation signal
     feature: raw-external-service-account-tokens
     stage: deprecated
@@ -1190,7 +1229,7 @@ changes:
       tokens: the default flips to `false` in **0.25.0**, after which those callers
       must pre-exchange at `POST /api/v1/auth/token`. No config change; migrate CI
       before upgrading to 0.25.0.
-  - id: upcoming-043
+  - id: auth-token-exchange
     title: Config change — auth token exchange (phase 1)
     impact: configuration
     details: |-
@@ -1200,7 +1239,7 @@ changes:
       remains the fallback. See
       [`ROADMAP.md`](https://github.com/rise-deploy/rise/blob/develop/ROADMAP.md)
       § "Workstream 2 — Authentication & Token Exchange".
-  - id: upcoming-044
+  - id: docker-deployment-backend
     title: Config change — Docker deployment backend
     impact: configuration
     backends: [ docker ]
@@ -1226,7 +1265,7 @@ changes:
         (`RISE_MAX_REPLICAS`); the controller additionally hard-caps at 50.
       The deployment-backend feature matrix, the Docker operator pages, and the
       cutover/health-check docs ship with this PR.
-  - id: upcoming-045
+  - id: reserved-rise-env-prefix
     title: Action required — reserved `RISE_` env-var prefix
     action: |-
       Rename user-defined variables with the reserved `RISE_` prefix before deploying.
@@ -1237,7 +1276,7 @@ changes:
       the API and at deploy time (project env vars and per-container
       `[containers.X.env]`). If any of your users' apps set `RISE_*` keys, rename them
       before upgrading.
-  - id: upcoming-046
+  - id: operator-role
     title: Config change — Operator role (`auth.operator_users`).
     impact: configuration
     details: |-
@@ -1246,7 +1285,7 @@ changes:
       role. `auth.admin_users` do **not** receive Operator access. No action needed
       unless you want operators to manage generic resources. See
       [`ROADMAP.md`](https://github.com/rise-deploy/rise/blob/develop/ROADMAP.md).
-  - id: upcoming-047
+  - id: default-organization
     title: Config change — default Organization / Kubernetes `controller_class_name`.
     impact: configuration
     details: |-
@@ -1255,9 +1294,9 @@ changes:
       resolve to the **same** namespace names as before (`rise-` prefix → `rise-myapp`).
       The Kubernetes controller's `controller_class_name` defaults to a stable value
       for existing installs if unset.
-  - id: upcoming-048
+  - id: docker-single-replica-recreate-gap
     title: Docker drift-driven recreation can briefly interrupt a single replica.
-    group: known-release-candidate-limitations
+    group: known-limitations
     type: limitation
     backends: [ docker ]
     details: |-
@@ -1267,22 +1306,9 @@ changes:
       still removes the old container before creating its replacement. Multi-replica
       workloads recreate one healthy replica at a time; a single-replica workload
       has a short gap. Tracked in [#379](https://github.com/rise-deploy/rise/issues/379).
-  - id: upcoming-049
-    title: Docker HA status writes have a bounded stale-leader race.
-    group: known-release-candidate-limitations
-    type: limitation
-    backends: [ docker ]
-    details: |-
-      Destructive Docker
-      operations re-check leadership immediately before acting. The slower health
-      reconciliation pass can, however, finish a status-only database write after
-      its previously confirmed lease window has elapsed. A current leader corrects
-      that status on a later tick; no stale leader performs a container create or
-      removal through this path. Tracked in
-      [#401](https://github.com/rise-deploy/rise/issues/401).
-  - id: upcoming-050
+  - id: docker-upgrade-baseline
     title: This release has no earlier Docker-enabled upgrade baseline.
-    group: known-release-candidate-limitations
+    group: known-limitations
     type: limitation
     backends: [ docker ]
     details: |-
@@ -1338,3 +1364,51 @@ changes:
       the client address correctly once its trusted-proxy list covers the VPC's
       private ranges. Review ALB-fronted applications for use of
       `X-Forwarded-Host` or `X-Real-Ip`.
+  - id: traefik-config-shared-secret
+    title: The Traefik HTTP-provider endpoint can require a shared secret
+    group: security-and-upgrade-guidance
+    type: feature
+    impact: configuration
+    backends: [docker, ecs]
+    details: |-
+      *Config change.* `deployment_controller.traefik_config_secret`
+      (`RISE_TRAEFIK_CONFIG_SECRET`) protects `GET /internal/traefik/config` on port
+      3001, which lists every deployment's hostnames, custom domains and forwardAuth
+      addresses. When set, Rise answers `401` unless the request carries
+      `Authorization: Bearer <secret>`. Unset keeps today's unauthenticated behavior
+      and logs a startup warning (suppressed with
+      `allow_insecure_development_keys`). The secret must be at least 16 characters
+      without whitespace.
+
+      The standalone Compose files and the `rise-ecs` Terraform modules wire it on
+      both sides. Traefik reads static configuration from arguments or environment,
+      never both, so the header is passed as
+      `--providers.http.headers.Authorization="Bearer <secret>"`; on ECS a `/bin/sh`
+      entry point appends it from an injected Secrets Manager value so no task
+      definition contains the token.
+    action: |-
+      Recommended: enable it. Docker Compose: set `RISE_TRAEFIK_CONFIG_SECRET`
+      (`openssl rand -hex 32`) in the environment, then `docker compose up -d`.
+      Custom Traefik deployments add the `Authorization` provider header
+      themselves. For ECS see the rollout entry below.
+  - id: ecs-traefik-config-secret-rollout
+    title: "ECS: the Rise and Traefik tasks read a new Secrets Manager secret"
+    group: security-and-upgrade-guidance
+    type: change
+    impact: action-required
+    backends: [ ecs ]
+    details: |-
+      `rise-ecs` generates a `<name>/traefik-config-secret` secret and injects it
+      through the `secrets` block of both the Rise and the Traefik task
+      definitions, and the Traefik task now starts through a `/bin/sh` entry point
+      that appends the provider's `Authorization` header. Both tasks share the ECS
+      execution role. If that role's Secrets Manager permission is an exact-ARN
+      `ecs_secret_arns` list that does not yet include the new ARN, **both tasks
+      fail at secret resolution** and neither starts. A Traefik image override must
+      provide `/bin/sh` and `traefik` on its `PATH`.
+    action: |-
+      With a prefix pattern such as `arn:aws:secretsmanager:<region>:<account>:secret:<name>/*`
+      nothing is needed. With exact ARNs, add the new entry from the
+      `secret_arns_for_execution_role` output to `ecs_secret_arns` and apply the IAM
+      change (`modules/rise-aws`) **before** applying `rise-ecs`. The Traefik task
+      is replaced, so expect a brief interruption of ingress.

@@ -11,7 +11,7 @@ See [Building Images](../builds) for the backend comparison and general options 
 Install the `railpack` CLI:
 
 ```bash
-mise use -g ubi:railwayapp/railpack
+mise use -g github:railwayapp/railpack
 ```
 
 ## Basic Usage

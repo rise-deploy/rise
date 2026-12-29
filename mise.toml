@@ -4,7 +4,7 @@ buildkit = "github:moby/buildkit"
 
 [tools]
 minikube = "1.39.0"
-pack = "0.40.11"
+pack = "0.41.0"
 railpack = "0.15.1"
 buildkit = "0.28.0"
 "cargo:sqlx-cli" = "latest"
@@ -15,7 +15,7 @@ helm = "latest"
 # Pinned, not "latest": the modules' `terraform test` files use override_data and
 # check blocks, whose behaviour is version-sensitive. Bump deliberately, and run
 # `mise run terraform:check` in the same change.
-terraform = "1.17.2"
+terraform = "1.17.3"
 rust = { version = "1.97.1", profile = "default" }
 kubectl = "latest"
 k9s = "latest"
@@ -191,7 +191,8 @@ helm repo add rise-grafana https://grafana.github.io/helm-charts \
   --repository-cache "$helm_repo_state/cache"
 helm dependency build helm/rise \
   --repository-config "$helm_repo_state/repositories.yaml" \
-  --repository-cache "$helm_repo_state/cache"scripts/update-chart-digests.sh
+  --repository-cache "$helm_repo_state/cache"
+scripts/update-chart-digests.sh
 """
 
 [tasks."config:schema:generate"]

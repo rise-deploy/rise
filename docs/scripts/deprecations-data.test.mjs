@@ -218,7 +218,7 @@ test('raw external-token lifecycle uses the release entries and retains its docu
   const { loadChangelog } = await import('./changelog-data.mjs');
   const documents = await loadChangelog();
   const record = deriveDeprecations(documents).find(record => record.id === 'raw-external-service-account-tokens');
-  const entry = documents.flatMap(document => document.sections.flatMap(section => section.entries)).find(entry => entry.id === 'upcoming-042');
+  const entry = documents.flatMap(document => document.sections.flatMap(section => section.entries)).find(entry => entry.id === 'raw-external-token-deprecation');
   assert.ok(record);
   assert.equal(record.title, entry.featureTitle);
   assert.equal(record.availability, entry.availability);
@@ -228,7 +228,7 @@ test('raw external-token lifecycle uses the release entries and retains its docu
   assert.equal(deprecationStatus(record), 'deprecated');
   assert.deepEqual(record.events.find(event => event.kind === 'introduced'), { kind: 'introduced', state: 'unknown', version: null, date: null });
   const deprecated = record.events.find(event => event.kind === 'deprecated');
-  assert.equal(deprecated.changeId, 'upcoming-042');
+  assert.equal(deprecated.changeId, 'raw-external-token-deprecation');
   assert.deepEqual(deprecated.firstCandidate, { version: '0.23.0-rc5', date: '2026-08-18' });
   assert.equal(record.events.find(event => event.kind === 'default-disabled').version, '0.25.0');
   assert.equal(record.events.find(event => event.kind === 'default-disabled').state, 'planned');

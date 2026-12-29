@@ -9,6 +9,6 @@
 # Format: <sha256>  <filename>  (compatible with `shasum -a 256 -c`).
 # Regenerate with `mise helm:deps` (or scripts/update-chart-digests.sh alone);
 # Renovate runs the script on subchart bumps.
-efb95c875245af3c73a93b50331dfcece7cd573d5f788d934748a741c9c1747a  alloy-1.16.0.tgz
+e2af4b49a3daac2ef6710c3ee77ea05bee785aa994964b808648a16a90c0147b  alloy-1.17.0.tgz
 174c803546f65879a5b4dac60d2780621fd69bc790c1e66de936046e43ccbc43  loki-7.7.0.tgz
-57b5319375eac53ce3adcbc168dbffb846785019d1b3913c3994618c6bad5690  metacontroller-helm-4.17.12.tgz
+f980c47a7afa388f0e57df42e1bccf07f3b337118bc454efd6537948999eef54  metacontroller-helm-4.22.10.tgz

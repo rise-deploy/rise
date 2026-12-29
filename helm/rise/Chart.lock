@@ -1,12 +1,12 @@
 dependencies:
 - name: metacontroller-helm
   repository: oci://ghcr.io/metacontroller
-  version: 4.17.12
+  version: 4.22.10
 - name: loki
   repository: https://grafana.github.io/helm-charts
   version: 7.7.0
 - name: alloy
   repository: https://grafana.github.io/helm-charts
-  version: 1.16.0
-digest: sha256:0b5206c6d77ef4646683ecf559d16fe580bf4657665765a5c2c9669fe948762b
-generated: "2026-11-28T01:37:59.313455935Z"
+  version: 1.17.0
+digest: sha256:e7a17f4edf8d139d96b33cfe34b9a5511e5c62cfab6763f9f45df42bf3c49795
+generated: "2026-12-23T01:37:36.127835302Z"

@@ -21,6 +21,7 @@ pub mod pods;
 pub mod resource_builder;
 pub mod routes;
 pub mod webhook;
+pub mod webhook_token;
 
 pub use backend::KubernetesBackend;
 pub use logs::KubernetesLogBackend;
@@ -33,5 +34,5 @@ pub use webhook::WebhookContext;
 /// Idempotent: a second call is a no-op rather than an error, so a process that
 /// already installed one (or constructs two clients) is fine.
 pub fn install_crypto_provider() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 }

@@ -3,8 +3,8 @@
 This log tracks the staged implementation of
 [ADR-0001](docs/engineering/src/content/docs/adr/0001-unified-permission-model.md).
 Normative behavior remains in the ADR, delivery order remains in `ROADMAP.md`,
-and live rollout status remains in GitHub issue #371 and the Rise Rollout
-Tracker.
+and planned operator-facing changes remain in the
+[planned changelog](docs/engineering/src/data/changelog/planned.yaml).
 
 ## Run configuration
 
@@ -16,7 +16,7 @@ Tracker.
 - Verification: focused tests first, then the repository-mandated Rust checks relevant to the diff.
 - Deployment: CI only; no manual deployment is in scope.
 - Status and escalation: this file plus milestone recaps in the conversation.
-- Canonical backlog: `ROADMAP.md`; live rollout gate: GitHub issue #371.
+- Canonical backlog: `ROADMAP.md`; planned operator-facing changes: `docs/engineering/src/data/changelog/planned.yaml`.
 
 ## Staged delivery
 

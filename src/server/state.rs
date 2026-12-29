@@ -50,6 +50,8 @@ pub struct TraefikHttpProviderConfig {
     pub entrypoint: String,
     pub certresolver: Option<String>,
     pub auth_backend_url: String,
+    /// Bearer token the Traefik HTTP-provider endpoint requires, when set.
+    pub config_secret: Option<String>,
 }
 
 /// Full state for HTTP server
@@ -1375,7 +1377,7 @@ impl AppState {
             }) = &settings.deployment_controller
             {
                 // Install default CryptoProvider for rustls (required for kube-rs HTTPS connections)
-                rustls::crypto::ring::default_provider()
+                rustls::crypto::aws_lc_rs::default_provider()
                     .install_default()
                     .ok();
 
@@ -1530,6 +1532,7 @@ impl AppState {
                 traefik_entrypoint,
                 traefik_certresolver,
                 auth_backend_url,
+                traefik_config_secret,
                 ..
             }) => Some(TraefikHttpProviderConfig {
                 native_provider: "docker",
@@ -1540,6 +1543,7 @@ impl AppState {
                     traefik_certresolver.clone(),
                 ),
                 auth_backend_url: auth_backend_url.clone(),
+                config_secret: traefik_config_secret.clone(),
             }),
             Some(crate::server::settings::DeploymentControllerSettings::Ecs {
                 label_namespace,
@@ -1547,6 +1551,7 @@ impl AppState {
                 traefik_entrypoint,
                 traefik_certresolver,
                 auth_backend_url,
+                traefik_config_secret,
                 ..
             }) => Some(TraefikHttpProviderConfig {
                 native_provider: "ecs",
@@ -1557,6 +1562,7 @@ impl AppState {
                     traefik_certresolver.clone(),
                 ),
                 auth_backend_url: auth_backend_url.clone(),
+                config_secret: traefik_config_secret.clone(),
             }),
             _ => None,
         };
@@ -1990,12 +1996,32 @@ impl AppState {
         // Kubernetes controller is configured, which is also what gates the
         // webhook listener in `server::run`.
         #[cfg(feature = "backend")]
+        let webhook_token_auth = match (
+            &settings.deployment_controller,
+            webhook_kube_client.as_ref(),
+        ) {
+            (
+                Some(crate::server::settings::DeploymentControllerSettings::Kubernetes {
+                    metacontroller_webhook_token_secret,
+                    ..
+                }),
+                Some(kube_client),
+            ) if !metacontroller_webhook_token_secret.trim().is_empty() => Some(Arc::new(
+                crate::server::deployment::webhook_token::WebhookTokenAuth::new(
+                    kube_client.clone(),
+                    metacontroller_webhook_token_secret,
+                )?,
+            )),
+            _ => None,
+        };
+        #[cfg(feature = "backend")]
         let webhook_ctx = match (resource_builder.as_ref(), webhook_kube_client.as_ref()) {
             (Some(rb), Some(kc)) => Some(Arc::new(
                 crate::server::deployment::webhook::WebhookContext {
                     kube_client: kc.clone(),
                     resource_builder: rb.clone(),
                     ip_validator: ip_validator.clone(),
+                    token_auth: webhook_token_auth,
                     deployment_store: deployment_store.clone(),
                     org_view: org_view.clone(),
                     jwt_signer: jwt_signer.clone(),
