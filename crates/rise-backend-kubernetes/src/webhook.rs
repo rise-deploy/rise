@@ -349,6 +349,7 @@ async fn process_sync(
         &namespace_prefix,
     )
     .await?;
+    reject_conflicting_children(&children)?;
 
     // Build the status from the typed struct so its serde naming (camelCase) is
     // the single source of truth shared with the identity-refresh controller,
@@ -365,6 +366,37 @@ async fn process_sync(
         children,
         resync_after_seconds: None,
     })
+}
+
+/// Fail if two desired children share an identity but differ.
+///
+/// Metacontroller keys children by kind, namespace and name and silently keeps
+/// one of them, which could drop a route or its auth annotations. Failing the
+/// sync leaves the applied resources as they are.
+fn reject_conflicting_children(children: &[serde_json::Value]) -> anyhow::Result<()> {
+    let mut seen: HashMap<[&str; 4], &serde_json::Value> = HashMap::new();
+    for child in children {
+        let field = |pointer| {
+            child
+                .pointer(pointer)
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+        };
+        let id = [
+            field("/apiVersion"),
+            field("/kind"),
+            field("/metadata/namespace"),
+            field("/metadata/name"),
+        ];
+        if seen.insert(id, child).is_some_and(|other| other != child) {
+            let [_, kind, namespace, name] = id;
+            anyhow::bail!(
+                "two deployment groups both need the {kind} '{name}' in namespace '{namespace}' \
+                 with different contents; stop or rename one of the groups"
+            );
+        }
+    }
+    Ok(())
 }
 
 /// Errors that bubble out of [`process_sync`]. `WrongController` is a
@@ -2155,6 +2187,32 @@ mod tests {
     use rise_backend_core::providers::{ImageTagType, RegistryProvider};
     use rise_backend_core::EncryptionProvider;
     use std::sync::Arc;
+
+    #[test]
+    fn rejects_only_children_that_conflict() {
+        let ingress = |name: &str, host: &str| {
+            serde_json::json!({
+                "apiVersion": "networking.k8s.io/v1",
+                "kind": "Ingress",
+                "metadata": {"namespace": "rise-app", "name": name},
+                "spec": {"rules": [{"host": host}]},
+            })
+        };
+        let service = serde_json::json!({
+            "apiVersion": "v1",
+            "kind": "Service",
+            "metadata": {"namespace": "rise-app", "name": "foo"},
+        });
+        let foo = ingress("foo", "a.test");
+
+        reject_conflicting_children(&[foo.clone(), ingress("bar", "a.test"), service])
+            .expect("different names or kinds do not conflict");
+        reject_conflicting_children(&[foo.clone(), foo.clone()])
+            .expect("identical duplicates are harmless");
+
+        let err = reject_conflicting_children(&[foo, ingress("foo", "b.test")]).unwrap_err();
+        assert!(err.to_string().contains("Ingress 'foo'"), "got: {err}");
+    }
 
     struct TestRegistryProvider;
 

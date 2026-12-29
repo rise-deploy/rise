@@ -21,6 +21,7 @@ use k8s_openapi::api::networking::v1::{
 };
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::{LabelSelector, ObjectMeta, OwnerReference};
 use k8s_openapi::ByteString;
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use tracing::{debug, warn};
 
@@ -52,6 +53,55 @@ fn requirement_ingress_suffix(requirement: &AccessRequirement) -> &'static str {
         AccessRequirement::Authenticated => "auth",
         AccessRequirement::Member => "member",
     }
+}
+
+const CUSTOM_DOMAINS_SUFFIX: &str = "-custom-domains";
+
+/// Longest Ingress name to generate: the DNS label limit, so the name also fits
+/// wherever a label is derived from it.
+const MAX_INGRESS_NAME_LEN: usize = 63;
+
+/// Name one of a deployment group's Ingresses, uniquely within the project
+/// namespace: `<group>[-custom-domains][-acc-<requirement>]`.
+///
+/// Group names may contain `-` but never `.`, so `.` marks the two exceptions:
+///
+/// - A group whose own name ends like a suffix becomes `<group>.group`. Without
+///   this, group `foo-acc-public` would share a name with group `foo`'s public
+///   split. With it, suffixes can be parsed off a name unambiguously.
+/// - A name over the length limit becomes `<shortened group>.<hash><suffixes>`,
+///   hashing the full name.
+fn ingress_name(group: &str, custom_domains: bool, split: Option<&AccessRequirement>) -> String {
+    let access_suffix = |requirement| format!("-acc-{}", requirement_ingress_suffix(requirement));
+    let is_ambiguous = group.ends_with(CUSTOM_DOMAINS_SUFFIX)
+        || [
+            AccessRequirement::None,
+            AccessRequirement::Authenticated,
+            AccessRequirement::Member,
+        ]
+        .iter()
+        .any(|requirement| group.ends_with(&access_suffix(requirement)));
+
+    let mut suffix = String::new();
+    if custom_domains {
+        suffix.push_str(CUSTOM_DOMAINS_SUFFIX);
+    }
+    if let Some(requirement) = split {
+        suffix.push_str(&access_suffix(requirement));
+    }
+
+    let marker = if is_ambiguous { ".group" } else { "" };
+    let full = format!("{group}{marker}{suffix}");
+    if full.len() <= MAX_INGRESS_NAME_LEN {
+        return full;
+    }
+
+    let digest = Sha256::digest(full.as_bytes());
+    let hash: String = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
+    let keep = MAX_INGRESS_NAME_LEN - suffix.len() - hash.len() - 1;
+    let shortened: String = group.chars().take(keep).collect();
+    // A DNS label must not end in `-`.
+    format!("{}.{hash}{suffix}", shortened.trim_end_matches('-'))
 }
 
 /// Partition a route table into per-effective-requirement groups in a fixed,
@@ -240,14 +290,31 @@ impl ResourceBuilder {
         format!("{}-identity", Self::deployment_name(project, deployment))
     }
 
-    pub fn ingress_name(_project: &Project, deployment: &Deployment) -> String {
-        Self::escaped_group_name(&deployment.deployment_group)
+    /// Name of a deployment group's primary Ingress. `split` is the access
+    /// requirement served when the group's routes span several Ingresses.
+    pub fn ingress_name(
+        _project: &Project,
+        deployment: &Deployment,
+        split: Option<&AccessRequirement>,
+    ) -> String {
+        ingress_name(
+            &Self::escaped_group_name(&deployment.deployment_group),
+            false,
+            split,
+        )
     }
 
-    pub fn custom_domain_ingress_name(_project: &Project, deployment: &Deployment) -> String {
-        format!(
-            "{}-custom-domains",
-            Self::escaped_group_name(&deployment.deployment_group)
+    /// Name of a deployment group's custom-domain Ingress; `split` as in
+    /// [`Self::ingress_name`].
+    pub fn custom_domain_ingress_name(
+        _project: &Project,
+        deployment: &Deployment,
+        split: Option<&AccessRequirement>,
+    ) -> String {
+        ingress_name(
+            &Self::escaped_group_name(&deployment.deployment_group),
+            true,
+            split,
         )
     }
 
@@ -1502,13 +1569,11 @@ impl ResourceBuilder {
         // access class to resolve for an ingress we won't emit.
         let ingress_class = self.get_ingress_class_for_project(project)?.to_string();
         let project_requirement = self.project_access_requirement(project)?;
-        let base_name = Self::ingress_name(project, deployment);
 
         // One Ingress per effective-requirement group. The `/.rise` backend path
         // goes on exactly the first group so it stays unique across the
         // shared-host merge; the group's name gets a requirement suffix only when
-        // more than one group exists (so the common single-group case keeps the
-        // stable, un-suffixed name and never churns on upgrade).
+        // more than one group exists.
         //
         // Auth-gate correctness relies on ingress-nginx merging all same-host
         // paths into one server block ordered by path length — so the longer,
@@ -1538,21 +1603,7 @@ impl ResourceBuilder {
                 })
                 .collect();
 
-            // Single-group deployments keep the stable, un-suffixed name (no
-            // upgrade churn). Multi-group deployments append `-acc-<req>`; the
-            // `-acc-` infix keeps the split-ingress names clear of the bare
-            // `{base}` a single-group deployment would use (the same collision
-            // class that already exists for two groups whose names escape to the
-            // same string — see `escaped_group_name`).
-            let name = if multi {
-                format!(
-                    "{}-acc-{}",
-                    base_name,
-                    requirement_ingress_suffix(&requirement)
-                )
-            } else {
-                base_name.clone()
-            };
+            let name = Self::ingress_name(project, deployment, multi.then_some(&requirement));
 
             ingresses.push(Ingress {
                 metadata: ObjectMeta {
@@ -1593,7 +1644,6 @@ impl ResourceBuilder {
         let tls = self.build_custom_domain_tls_config(custom_domains);
         let ingress_class = self.get_ingress_class_for_project(project)?.to_string();
         let project_requirement = self.project_access_requirement(project)?;
-        let base_name = Self::custom_domain_ingress_name(project, deployment);
 
         let groups = group_routes_by_requirement(routes, &project_requirement);
         let multi = groups.len() > 1;
@@ -1620,21 +1670,11 @@ impl ResourceBuilder {
                 })
                 .collect();
 
-            // Single-group deployments keep the stable, un-suffixed name (no
-            // upgrade churn). Multi-group deployments append `-acc-<req>`; the
-            // `-acc-` infix keeps the split-ingress names clear of the bare
-            // `{base}` a single-group deployment would use (the same collision
-            // class that already exists for two groups whose names escape to the
-            // same string — see `escaped_group_name`).
-            let name = if multi {
-                format!(
-                    "{}-acc-{}",
-                    base_name,
-                    requirement_ingress_suffix(&requirement)
-                )
-            } else {
-                base_name.clone()
-            };
+            let name = Self::custom_domain_ingress_name(
+                project,
+                deployment,
+                multi.then_some(&requirement),
+            );
 
             ingresses.push(Ingress {
                 metadata: ObjectMeta {
@@ -2741,6 +2781,81 @@ mod tests {
             result.is_empty(),
             "expected no ingress when all candidate hosts collide"
         );
+    }
+
+    const SPLITS: [Option<AccessRequirement>; 4] = [
+        None,
+        Some(AccessRequirement::None),
+        Some(AccessRequirement::Authenticated),
+        Some(AccessRequirement::Member),
+    ];
+
+    #[test]
+    fn ingress_names_of_ordinary_groups_are_plain() {
+        let member = Some(&AccessRequirement::Member);
+        assert_eq!(ingress_name("foo", false, None), "foo");
+        assert_eq!(ingress_name("foo", false, member), "foo-acc-member");
+        assert_eq!(ingress_name("foo", true, None), "foo-custom-domains");
+        assert_eq!(
+            ingress_name("foo", true, member),
+            "foo-custom-domains-acc-member"
+        );
+        // Exactly at the limit still needs no hash.
+        let longest = "a".repeat(63);
+        assert_eq!(ingress_name(&longest, false, None), longest);
+    }
+
+    #[test]
+    fn ingress_names_are_unique_valid_and_deterministic() {
+        // Groups named like another group's Ingresses, and maximum-length groups
+        // that differ only in the part a shortened name drops.
+        let mut groups: Vec<String> = ["foo", "mr--1", "custom-domains", "acc-public"]
+            .map(String::from)
+            .to_vec();
+        for base in ["foo", "foo-acc-public", "foo-custom-domains"] {
+            for suffix in [
+                "acc-public",
+                "acc-auth",
+                "acc-member",
+                "custom-domains",
+                "custom-domains-acc-public",
+                "group",
+            ] {
+                groups.push(format!("{base}-{suffix}"));
+            }
+        }
+        groups.push(format!("{}-{}", "a".repeat(19), "b".repeat(43)));
+        groups.push("a".repeat(63));
+        groups.push(format!("{}b", "a".repeat(62)));
+        groups.push(format!("{}-acc-public", "a".repeat(52)));
+        groups.sort();
+        groups.dedup();
+
+        let mut seen = std::collections::HashMap::new();
+        for group in &groups {
+            for custom_domains in [false, true] {
+                for split in &SPLITS {
+                    let name = ingress_name(group, custom_domains, split.as_ref());
+                    assert_eq!(name, ingress_name(group, custom_domains, split.as_ref()));
+                    assert!(name.len() <= 63, "{name} is too long");
+                    for label in name.split('.') {
+                        assert!(
+                            !label.is_empty()
+                                && !label.starts_with('-')
+                                && !label.ends_with('-')
+                                && label.bytes().all(|b| {
+                                    b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'
+                                }),
+                            "{name} is not a DNS subdomain"
+                        );
+                    }
+                    let id = (group.clone(), custom_domains, split.clone());
+                    if let Some(other) = seen.insert(name.clone(), id.clone()) {
+                        panic!("{other:?} and {id:?} are both named {name}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]

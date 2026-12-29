@@ -24,11 +24,28 @@ changes:
       Helm does not upgrade CRDs. If the release was first installed with Rise
       0.22 or earlier, apply the bundled Metacontroller version's CRDs and run
       `helm upgrade` again to turn the token on (see the Kubernetes operations
-      guide); until then Rise relies on the pod-IP check. If you run your own Metacontroller, it needs version 4.16 or newer to send the token
-      and `get` on the token Secret; when rendering the chart without cluster
-      access, set `metacontroller.webhookToken.enabled: false` for an older one.
+      guide); until then Rise relies on the pod-IP check. If you run your own
+      Metacontroller, it needs version 4.16 or newer to send the token and `get`
+      on the token Secret; when rendering the chart without cluster access, set
+      `metacontroller.webhookToken.enabled: false` for an older one.
       Once the token is on, you can remove any node pinning you added to work
       around the `403`.
+  - id: split-ingress-names
+    title: Ingress names no longer collide between deployment groups
+    group: security-and-upgrade-guidance
+    type: fix
+    impact: none
+    backends: [kubernetes]
+    details: |-
+      Routes with different `access` levels are split into Ingresses named like
+      `<group>-acc-public`, which could be the name of another deployment
+      group's Ingress, and could exceed 63 characters. Only the Ingresses of
+      groups whose own name ends in `-acc-public`, `-acc-auth`, `-acc-member`
+      or `-custom-domains`, and names over 63 characters, are renamed.
+      Metacontroller replaces those once after the upgrade, which briefly
+      interrupts their routes. If two groups of a project still need the same
+      Kubernetes resource with different contents, the sync now fails with an
+      error naming it instead of silently applying one of them.
   - id: trusted-proxy-client-ip
     title: Forwarded client addresses are honoured only from trusted proxies
     group: security-and-upgrade-guidance
