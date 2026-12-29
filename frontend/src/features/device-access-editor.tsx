@@ -91,10 +91,13 @@ export function requestFromRows(full: boolean, rows: GrantRow[]): AccessRequest 
     };
 }
 
-/** Why the rows can't be approved as they are, if they can't. */
-export function rowsProblem(full: boolean, rows: GrantRow[]): string | null {
+/**
+ * Why the rows can't be approved as they are, if they can't. `allowEmpty`:
+ * no rows is fine (a connector that only manages projects it creates).
+ */
+export function rowsProblem(full: boolean, rows: GrantRow[], allowEmpty = false): string | null {
     if (full) return null;
-    if (rows.length === 0) return 'Add at least one project or environment, or grant full access.';
+    if (rows.length === 0 && !allowEmpty) return 'Add at least one project or environment, or grant full access.';
     for (const row of rows) {
         if (!row.project.trim()) return 'Every row needs a project.';
         if (row.permissions.length === 0) return `Choose what '${row.project}' may do.`;
@@ -113,18 +116,22 @@ export function AccessEditor({
     full,
     rows,
     onChange,
-    withoutDeploy = false,
+    connector = false,
 }: {
     requested: AccessRequest;
     full: boolean;
     rows: GrantRow[];
     onChange: (full: boolean, rows: GrantRow[]) => void;
-    /** Hide `deploy` and the presets that include it (an MCP connector can't deploy, ADR-0007 §8). */
-    withoutDeploy?: boolean;
+    /**
+     * Editing an MCP connector's access (ADR-0007): a connector never deploys
+     * or reads secret values, so those permissions and the presets that
+     * include them are hidden, and it may hold no rows at all.
+     */
+    connector?: boolean;
 }) {
-    const permissionsShown = PERMISSIONS.filter((p) => !withoutDeploy || p.id !== 'deploy');
+    const permissionsShown = PERMISSIONS.filter((p) => !connector || (p.id !== 'deploy' && p.id !== 'secrets'));
     const presetsShown = (Object.keys(PRESETS) as Preset[]).filter(
-        (preset) => !withoutDeploy || !PRESETS[preset].includes('deploy'),
+        (preset) => !connector || (!PRESETS[preset].includes('deploy') && !PRESETS[preset].includes('secrets')),
     );
     const update = (index: number, patch: Partial<GrantRow>) =>
         onChange(
@@ -150,7 +157,7 @@ export function AccessEditor({
 
     return (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-            {requested.kind === 'full' && (
+            {requested.kind === 'full' && !connector && (
                 <Alert tone="warn" icon="info">
                     This login asks for <strong>full access</strong>: everything you can do in Rise, admin rights
                     included. Restrict it below if it only needs some projects or environments.
@@ -159,13 +166,15 @@ export function AccessEditor({
             <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap' }}>
                 <label style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
                     <input type="radio" checked={full} onChange={() => onChange(true, rows)} />
-                    Full access
+                    {connector ? 'Every project you can manage' : 'Full access'}
                 </label>
                 <label style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
                     <input
                         type="radio"
                         checked={!full}
-                        onChange={() => onChange(false, rows.length ? rows : [{ project: '', environment: '', permissions: ['view'] }])}
+                        onChange={() =>
+                            onChange(false, rows.length || connector ? rows : [{ project: '', environment: '', permissions: ['view'] }])
+                        }
                     />
                     Only these projects and environments
                 </label>
