@@ -109,8 +109,10 @@ pub async fn lookup(
     details: Option<Extension<SessionDetails>>,
     Path(id): Path<Uuid>,
 ) -> Result<Json<ConsentRequestView>, ServerError> {
-    require_enabled(&state)?;
+    // The caller first: a credential that names no User is refused before
+    // anything about the connector is revealed.
     auth.user()?;
+    require_enabled(&state)?;
     let details = details.as_ref().map(|Extension(details)| details);
     let request = find_pending(&state, id).await?;
     let requested_access = match request.requested_access {
@@ -183,8 +185,8 @@ pub async fn approve(
     Path(id): Path<Uuid>,
     Json(decision): Json<ConsentDecision>,
 ) -> Result<Json<DecisionResponse>, ServerError> {
-    require_enabled(&state)?;
     let user = auth.user()?;
+    require_enabled(&state)?;
     let details = details.as_ref().map(|Extension(details)| details);
     let (Some(principal), Some(details)) = (auth.user_principal(), approving_session(details))
     else {
@@ -249,8 +251,8 @@ pub async fn deny(
     auth: AuthContext,
     Path(id): Path<Uuid>,
 ) -> Result<Json<DecisionResponse>, ServerError> {
-    require_enabled(&state)?;
     let user = auth.user()?;
+    require_enabled(&state)?;
     let request = find_pending(&state, id).await?;
     let denied = connector_authorizations::deny(&state.db_pool, request.id)
         .await
