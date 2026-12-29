@@ -1,0 +1,184 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        DELETE FROM connector_authorization_requests\n        WHERE code_hash = $1 AND status = 'approved' AND expires_at > NOW()\n        RETURNING id, client_id, client_name, client_verified, client_host, redirect_uri, state,\n                  code_challenge, resource, requested_access, approved_user_id, approved_grant,\n               created_at, expires_at\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "connector_authorization_requests",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "client_id",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "connector_authorization_requests",
+            "name": "client_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "client_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "connector_authorization_requests",
+            "name": "client_name"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "client_verified",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "connector_authorization_requests",
+            "name": "client_verified"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "client_host",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "connector_authorization_requests",
+            "name": "client_host"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "redirect_uri",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "connector_authorization_requests",
+            "name": "redirect_uri"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "state",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "connector_authorization_requests",
+            "name": "state"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "code_challenge",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "connector_authorization_requests",
+            "name": "code_challenge"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "resource",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "connector_authorization_requests",
+            "name": "resource"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "requested_access",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "connector_authorization_requests",
+            "name": "requested_access"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "approved_user_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "connector_authorization_requests",
+            "name": "approved_user_id"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "approved_grant",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "connector_authorization_requests",
+            "name": "approved_grant"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "created_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "connector_authorization_requests",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
+        "name": "expires_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "connector_authorization_requests",
+            "name": "expires_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Bytea"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      true,
+      true,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "5e5a2040fc97a41cf15646b88d637fba65241e2fad4e2b7a4bdab80b3450f4e6"
+}

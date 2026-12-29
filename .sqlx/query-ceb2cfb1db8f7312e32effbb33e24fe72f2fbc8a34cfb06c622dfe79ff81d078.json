@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        UPDATE connector_refresh_tokens SET rotated_at = NOW()\n        WHERE token_hash = $1 AND rotated_at IS NULL\n        RETURNING grant_id\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "grant_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "connector_refresh_tokens",
+            "name": "grant_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Bytea"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "ceb2cfb1db8f7312e32effbb33e24fe72f2fbc8a34cfb06c622dfe79ff81d078"
+}

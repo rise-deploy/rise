@@ -188,6 +188,7 @@ pub async fn run_server(settings: settings::Settings) -> Result<()> {
         db_pool: state.db_pool.clone(),
         encryption_provider: state.encryption_provider.clone(),
         deployment_retention: settings.deployment_retention.clone(),
+        mcp_settings: state.mcp_settings.clone(),
     };
 
     // Reconcile RiseProject CRDs as a background task — see

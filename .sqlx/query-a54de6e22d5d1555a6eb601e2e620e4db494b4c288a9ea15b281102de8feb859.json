@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        UPDATE connector_confirmations SET status = $2\n        WHERE id = $1 AND status = 'pending' AND expires_at > NOW()\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a54de6e22d5d1555a6eb601e2e620e4db494b4c288a9ea15b281102de8feb859"
+}

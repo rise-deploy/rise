@@ -1708,6 +1708,51 @@
       },
       "type": "object"
     },
+    "McpSettings": {
+      "description": "The MCP connector: `/mcp`, the OAuth endpoints clients authorize through,\nand the consent page.",
+      "properties": {
+        "access_token_ttl_seconds": {
+          "default": 900,
+          "description": "Lifetime of a connector access token, in seconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "allowed_clients": {
+          "default": [],
+          "description": "Clients allowed to connect, matched against the host of a client's\nmetadata document URL, or of a registered client's redirect URIs.\nEmpty allows any client.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "dynamic_client_registration": {
+          "default": true,
+          "description": "Accept Dynamic Client Registration (RFC 7591) for clients that don't\nidentify themselves with a Client ID Metadata Document. Registered\nclients are shown as unverified on the consent page.",
+          "type": "boolean"
+        },
+        "enabled": {
+          "default": false,
+          "description": "Serve the MCP endpoint and its OAuth endpoints. Off by default.",
+          "type": "boolean"
+        },
+        "grant_absolute_expiry_days": {
+          "default": 90,
+          "description": "A grant ends this many days after approval, however much it is used;\nthe user approves again.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "grant_idle_expiry_days": {
+          "default": 30,
+          "description": "A grant ends when its client hasn't refreshed for this many days.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
     "MissingGroupClaimPolicy": {
       "description": "Policy for a missing or null group claim when IdP group sync is enabled.",
       "oneOf": [
@@ -2563,6 +2608,18 @@
           "type": "null"
         }
       ]
+    },
+    "mcp": {
+      "$ref": "#/$defs/McpSettings",
+      "default": {
+        "access_token_ttl_seconds": 900,
+        "allowed_clients": [],
+        "dynamic_client_registration": true,
+        "enabled": false,
+        "grant_absolute_expiry_days": 90,
+        "grant_idle_expiry_days": 30
+      },
+      "description": "The MCP connector (ADR-0007): a remote MCP endpoint at `/mcp`, with Rise\nas its OAuth 2.1 authorization server. Off unless `enabled`."
     },
     "quickstart": {
       "anyOf": [

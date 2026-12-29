@@ -240,6 +240,7 @@ pub(crate) async fn fixture(pool: PgPool) -> Fixture {
             deployment_store.clone(),
         )),
         auth_settings: Arc::new(settings.auth.clone()),
+        mcp_settings: Arc::new(settings.mcp.clone()),
         server_settings: Arc::new(settings.server.clone()),
         token_store: Arc::new(DbTokenStore::new(pool.clone())),
         cookie_settings: super::cookie_helpers::CookieSettings {

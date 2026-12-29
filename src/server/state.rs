@@ -39,6 +39,8 @@ pub struct ControllerState {
     /// a global because the retention pass runs in a controller, and a
     /// controller's inputs should be visible in the state it was handed.
     pub deployment_retention: crate::server::settings::DeploymentRetentionSettings,
+    /// The MCP connector's settings, for expiring its grants.
+    pub mcp_settings: Arc<crate::server::settings::McpSettings>,
 }
 
 #[cfg(feature = "backend")]
@@ -123,6 +125,8 @@ pub struct AppState {
     pub org_view: Arc<dyn rise_backend_core::OrganizationView>,
     pub auth_settings: Arc<AuthSettings>,
     pub server_settings: Arc<ServerSettings>,
+    /// The MCP connector's settings (ADR-0007).
+    pub mcp_settings: Arc<crate::server::settings::McpSettings>,
     pub token_store: Arc<dyn TokenStore>,
     pub cookie_settings: CookieSettings,
     pub public_url: String,
@@ -2193,6 +2197,7 @@ impl AppState {
             org_view,
             auth_settings,
             server_settings,
+            mcp_settings: Arc::new(settings.mcp.clone()),
             token_store,
             cookie_settings,
             public_url,

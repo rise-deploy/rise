@@ -1,0 +1,207 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        INSERT INTO connector_grants\n            (user_id, subject, rise_uid, identity_uid, client_id, client_name, client_verified,\n             client_host, access, create_projects, cli_login, absolute_expires_at)\n        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)\n        RETURNING id, user_id, subject, rise_uid, identity_uid, client_id, client_name,\n                  client_verified, client_host, access, create_projects, cli_login, created_at,\n                  last_used_at, absolute_expires_at\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "connector_grants",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "user_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "connector_grants",
+            "name": "user_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "subject",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "connector_grants",
+            "name": "subject"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "rise_uid",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "connector_grants",
+            "name": "rise_uid"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "identity_uid",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "connector_grants",
+            "name": "identity_uid"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "client_id",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "connector_grants",
+            "name": "client_id"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "client_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "connector_grants",
+            "name": "client_name"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "client_verified",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "connector_grants",
+            "name": "client_verified"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "client_host",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "connector_grants",
+            "name": "client_host"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "access",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "connector_grants",
+            "name": "access"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "create_projects",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "connector_grants",
+            "name": "create_projects"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "cli_login",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "connector_grants",
+            "name": "cli_login"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "created_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "connector_grants",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
+        "name": "last_used_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "connector_grants",
+            "name": "last_used_at"
+          }
+        }
+      },
+      {
+        "ordinal": 14,
+        "name": "absolute_expires_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "connector_grants",
+            "name": "absolute_expires_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Text",
+        "Bool",
+        "Text",
+        "Jsonb",
+        "Text",
+        "Text",
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "e99a213622f8a8c824e92f748a571d29150cf7df87e663e79c222efb428ecb82"
+}

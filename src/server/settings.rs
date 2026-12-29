@@ -55,6 +55,75 @@ pub struct Settings {
     /// them.
     #[serde(default)]
     pub quickstart: Option<QuickstartSettings>,
+    /// The MCP connector (ADR-0007): a remote MCP endpoint at `/mcp`, with Rise
+    /// as its OAuth 2.1 authorization server. Off unless `enabled`.
+    #[serde(default)]
+    pub mcp: McpSettings,
+}
+
+/// The MCP connector: `/mcp`, the OAuth endpoints clients authorize through,
+/// and the consent page.
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+pub struct McpSettings {
+    /// Serve the MCP endpoint and its OAuth endpoints. Off by default.
+    #[serde(
+        default,
+        deserialize_with = "crate::server::ssrf::deserialize_bool_flexible"
+    )]
+    pub enabled: bool,
+
+    /// Accept Dynamic Client Registration (RFC 7591) for clients that don't
+    /// identify themselves with a Client ID Metadata Document. Registered
+    /// clients are shown as unverified on the consent page.
+    #[serde(
+        default = "default_true",
+        deserialize_with = "crate::server::ssrf::deserialize_bool_flexible"
+    )]
+    pub dynamic_client_registration: bool,
+
+    /// Clients allowed to connect, matched against the host of a client's
+    /// metadata document URL, or of a registered client's redirect URIs.
+    /// Empty allows any client.
+    #[serde(default)]
+    pub allowed_clients: Vec<String>,
+
+    /// Lifetime of a connector access token, in seconds.
+    #[serde(default = "default_mcp_access_token_ttl_seconds")]
+    pub access_token_ttl_seconds: u64,
+
+    /// A grant ends when its client hasn't refreshed for this many days.
+    #[serde(default = "default_mcp_grant_idle_expiry_days")]
+    pub grant_idle_expiry_days: u32,
+
+    /// A grant ends this many days after approval, however much it is used;
+    /// the user approves again.
+    #[serde(default = "default_mcp_grant_absolute_expiry_days")]
+    pub grant_absolute_expiry_days: u32,
+}
+
+impl Default for McpSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            dynamic_client_registration: true,
+            allowed_clients: Vec::new(),
+            access_token_ttl_seconds: default_mcp_access_token_ttl_seconds(),
+            grant_idle_expiry_days: default_mcp_grant_idle_expiry_days(),
+            grant_absolute_expiry_days: default_mcp_grant_absolute_expiry_days(),
+        }
+    }
+}
+
+fn default_mcp_access_token_ttl_seconds() -> u64 {
+    900
+}
+
+fn default_mcp_grant_idle_expiry_days() -> u32 {
+    30
+}
+
+fn default_mcp_grant_absolute_expiry_days() -> u32 {
+    90
 }
 
 /// Bounds on how much deployment history Rise keeps.

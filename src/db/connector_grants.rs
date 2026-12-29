@@ -1,0 +1,242 @@
+//! MCP connector grants and their refresh tokens (ADR-0007 §4, §6). See the
+//! `connector_oauth` migration.
+
+use anyhow::Result;
+use chrono::{DateTime, Utc};
+use sqlx::PgPool;
+use uuid::Uuid;
+
+#[derive(Debug, Clone)]
+pub struct ConnectorGrant {
+    pub id: Uuid,
+    pub user_id: Uuid,
+    pub subject: String,
+    pub rise_uid: Uuid,
+    pub identity_uid: Uuid,
+    pub client_id: String,
+    pub client_name: String,
+    pub client_verified: bool,
+    pub client_host: String,
+    /// An ADR-0006 access request.
+    pub access: serde_json::Value,
+    pub create_projects: Option<String>,
+    pub cli_login: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub last_used_at: DateTime<Utc>,
+    pub absolute_expires_at: DateTime<Utc>,
+}
+
+/// Parameters of a new grant.
+pub struct NewConnectorGrant<'a> {
+    pub user_id: Uuid,
+    pub subject: &'a str,
+    pub rise_uid: Uuid,
+    pub identity_uid: Uuid,
+    pub client_id: &'a str,
+    pub client_name: &'a str,
+    pub client_verified: bool,
+    pub client_host: &'a str,
+    pub access: &'a serde_json::Value,
+    pub create_projects: Option<&'a str>,
+    pub cli_login: Option<&'a str>,
+    pub absolute_expires_at: DateTime<Utc>,
+}
+
+/// Create a grant together with its first refresh token, atomically.
+pub async fn create_with_refresh_token(
+    pool: &PgPool,
+    new: &NewConnectorGrant<'_>,
+    refresh_token_hash: &[u8],
+) -> Result<ConnectorGrant> {
+    let mut tx = pool.begin().await?;
+    let grant = sqlx::query_as!(
+        ConnectorGrant,
+        r#"
+        INSERT INTO connector_grants
+            (user_id, subject, rise_uid, identity_uid, client_id, client_name, client_verified,
+             client_host, access, create_projects, cli_login, absolute_expires_at)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+        RETURNING id, user_id, subject, rise_uid, identity_uid, client_id, client_name,
+                  client_verified, client_host, access, create_projects, cli_login, created_at,
+                  last_used_at, absolute_expires_at
+        "#,
+        new.user_id,
+        new.subject,
+        new.rise_uid,
+        new.identity_uid,
+        new.client_id,
+        new.client_name,
+        new.client_verified,
+        new.client_host,
+        new.access,
+        new.create_projects,
+        new.cli_login,
+        new.absolute_expires_at,
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    sqlx::query!(
+        "INSERT INTO connector_refresh_tokens (token_hash, grant_id) VALUES ($1, $2)",
+        refresh_token_hash,
+        grant.id,
+    )
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(grant)
+}
+
+/// The grant with this id, if it exists.
+pub async fn find(pool: &PgPool, id: Uuid) -> Result<Option<ConnectorGrant>> {
+    let grant = sqlx::query_as!(
+        ConnectorGrant,
+        r#"
+        SELECT id, user_id, subject, rise_uid, identity_uid, client_id, client_name,
+               client_verified, client_host, access, create_projects, cli_login, created_at,
+               last_used_at, absolute_expires_at
+        FROM connector_grants WHERE id = $1
+        "#,
+        id,
+    )
+    .fetch_optional(pool)
+    .await?;
+    Ok(grant)
+}
+
+/// A user's grants, newest first.
+pub async fn list_for_user(pool: &PgPool, user_id: Uuid) -> Result<Vec<ConnectorGrant>> {
+    let grants = sqlx::query_as!(
+        ConnectorGrant,
+        r#"
+        SELECT id, user_id, subject, rise_uid, identity_uid, client_id, client_name,
+               client_verified, client_host, access, create_projects, cli_login, created_at,
+               last_used_at, absolute_expires_at
+        FROM connector_grants WHERE user_id = $1
+        ORDER BY created_at DESC
+        "#,
+        user_id,
+    )
+    .fetch_all(pool)
+    .await?;
+    Ok(grants)
+}
+
+/// Revoke (delete) a grant of `user_id`. Its refresh tokens and pending
+/// confirmations go with it. `Ok(false)` if there was no such grant.
+pub async fn delete_for_user(pool: &PgPool, id: Uuid, user_id: Uuid) -> Result<bool> {
+    let result = sqlx::query!(
+        "DELETE FROM connector_grants WHERE id = $1 AND user_id = $2",
+        id,
+        user_id
+    )
+    .execute(pool)
+    .await?;
+    Ok(result.rows_affected() == 1)
+}
+
+/// Revoke (delete) a grant whoever owns it: refresh-token reuse, or a grant
+/// whose user or identity is gone.
+pub async fn delete(pool: &PgPool, id: Uuid) -> Result<bool> {
+    let result = sqlx::query!("DELETE FROM connector_grants WHERE id = $1", id)
+        .execute(pool)
+        .await?;
+    Ok(result.rows_affected() == 1)
+}
+
+/// Replace a grant's access if it still equals `expected`, so two concurrent
+/// updates can't drop each other's change. `Ok(false)` means the access
+/// changed (or the grant is gone) and the caller should re-read and retry.
+pub async fn replace_access_if_unchanged(
+    pool: &PgPool,
+    id: Uuid,
+    expected: &serde_json::Value,
+    access: &serde_json::Value,
+) -> Result<bool> {
+    let result = sqlx::query!(
+        "UPDATE connector_grants SET access = $3 WHERE id = $1 AND access = $2",
+        id,
+        expected,
+        access,
+    )
+    .execute(pool)
+    .await?;
+    Ok(result.rows_affected() == 1)
+}
+
+/// What presenting a refresh token amounted to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RefreshOutcome {
+    /// The token was live and is now rotated; issue a new one for this grant.
+    Rotated(Uuid),
+    /// The token was already rotated: someone else holds a copy.
+    Reused(Uuid),
+    /// No such token.
+    Unknown,
+}
+
+/// Rotate a refresh token: mark it used and add its successor, atomically.
+pub async fn rotate_refresh_token(
+    pool: &PgPool,
+    token_hash: &[u8],
+    successor_hash: &[u8],
+) -> Result<RefreshOutcome> {
+    let mut tx = pool.begin().await?;
+    let rotated = sqlx::query_scalar!(
+        r#"
+        UPDATE connector_refresh_tokens SET rotated_at = NOW()
+        WHERE token_hash = $1 AND rotated_at IS NULL
+        RETURNING grant_id
+        "#,
+        token_hash,
+    )
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(grant_id) = rotated else {
+        tx.rollback().await?;
+        let reused = sqlx::query_scalar!(
+            "SELECT grant_id FROM connector_refresh_tokens WHERE token_hash = $1",
+            token_hash,
+        )
+        .fetch_optional(pool)
+        .await?;
+        return Ok(reused.map_or(RefreshOutcome::Unknown, RefreshOutcome::Reused));
+    };
+    sqlx::query!(
+        "INSERT INTO connector_refresh_tokens (token_hash, grant_id) VALUES ($1, $2)",
+        successor_hash,
+        grant_id,
+    )
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query!(
+        "UPDATE connector_grants SET last_used_at = NOW() WHERE id = $1",
+        grant_id
+    )
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(RefreshOutcome::Rotated(grant_id))
+}
+
+/// Delete grants past their absolute expiry or unused since `idle_cutoff`,
+/// and rotated refresh tokens older than `rotated_cutoff` (kept that long only
+/// to recognize reuse). Returns how many grants went.
+pub async fn delete_expired(
+    pool: &PgPool,
+    idle_cutoff: DateTime<Utc>,
+    rotated_cutoff: DateTime<Utc>,
+) -> Result<u64> {
+    let grants = sqlx::query!(
+        "DELETE FROM connector_grants WHERE absolute_expires_at <= NOW() OR last_used_at < $1",
+        idle_cutoff
+    )
+    .execute(pool)
+    .await?;
+    sqlx::query!(
+        "DELETE FROM connector_refresh_tokens WHERE rotated_at < $1",
+        rotated_cutoff
+    )
+    .execute(pool)
+    .await?;
+    Ok(grants.rows_affected())
+}
