@@ -7,6 +7,29 @@ groups:
   - id: known-limitations
     title: Known limitations
 changes:
+  - id: metacontroller-webhook-token
+    title: Metacontroller authenticates to Rise with a token
+    group: security-and-upgrade-guidance
+    type: fix
+    impact: configuration
+    backends: [kubernetes]
+    details: |-
+      Rise rejected valid Metacontroller webhook calls with `403` when the
+      cluster network rewrote source addresses, for example between nodes.
+      Rise now generates a bearer token in a Secret in its release namespace,
+      and Metacontroller sends it with every call. Calls without the token are
+      still checked against live Metacontroller pod IPs. The chart grants Rise
+      `create` on Secrets in the release namespace and `get` on the token Secret.
+    action: |-
+      Helm does not upgrade CRDs. If the release was first installed with Rise
+      0.22 or earlier, apply the bundled Metacontroller version's CRDs and run
+      `helm upgrade` again to turn the token on (see the Kubernetes operations
+      guide); until then Rise relies on the pod-IP check. If you run your own
+      Metacontroller, it needs version 4.16 or newer to send the token and `get`
+      on the token Secret; when rendering the chart without cluster access, set
+      `metacontroller.webhookToken.enabled: false` for an older one.
+      Once the token is on, you can remove any node pinning you added to work
+      around the `403`.
   - id: split-ingress-names
     title: Ingress names no longer collide between deployment groups
     group: security-and-upgrade-guidance

@@ -477,6 +477,11 @@
               "minimum": 0,
               "type": "integer"
             },
+            "metacontroller_webhook_token_secret": {
+              "default": "",
+              "description": "Secret, as \"<namespace>/<name>\", holding the bearer token that\nauthenticates Metacontroller's webhook calls under the key `token`.\nRise creates it with a random token when it does not exist. Calls\ncarrying the token are accepted from any source IP; calls without it\nmust come from a live metacontroller pod IP. Empty disables the token.",
+              "type": "string"
+            },
             "namespace_annotations": {
               "additionalProperties": {
                 "type": "string"

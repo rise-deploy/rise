@@ -21,6 +21,7 @@ pub mod pods;
 pub mod resource_builder;
 pub mod routes;
 pub mod webhook;
+pub mod webhook_token;
 
 pub use backend::KubernetesBackend;
 pub use logs::KubernetesLogBackend;

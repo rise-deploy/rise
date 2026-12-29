@@ -72,6 +72,10 @@ spec:
         {{- if .Values.metacontroller.enabled }}
         - name: RISE_METACONTROLLER_POD_NAMESPACE
           value: {{ .Values.metacontroller.install | ternary .Release.Namespace (.Values.metacontroller.namespace | default "metacontroller") | quote }}
+        {{- if .Values.metacontroller.webhookToken.enabled }}
+        - name: RISE_METACONTROLLER_WEBHOOK_TOKEN_SECRET
+          value: {{ printf "%s/%s" .Release.Namespace (include "rise.webhookTokenSecretName" .) | quote }}
+        {{- end }}
         {{- end }}
         {{- if .Values.postgresql.enabled }}
         - name: DATABASE_URL
