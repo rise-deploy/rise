@@ -63,6 +63,33 @@ impl Action {
             Action::DeleteEnvironment { .. } => "delete_environment",
         }
     }
+
+    /// One line for the user, shown by an MCP client that opens the
+    /// confirmation page itself.
+    pub fn summary(&self) -> String {
+        match self {
+            Action::CliLogin { user_code } => {
+                format!("Confirm in Rise to sign in the Rise CLI showing the code {user_code}")
+            }
+            Action::SecretInput {
+                project,
+                key,
+                environment,
+            } => match environment {
+                Some(environment) => {
+                    format!("Enter the value of {key} for {project} ({environment}) in Rise")
+                }
+                None => format!("Enter the value of {key} for {project} in Rise"),
+            },
+            Action::DeleteProject { project } => {
+                format!("Confirm in Rise to delete the project {project}")
+            }
+            Action::DeleteEnvironment {
+                project,
+                environment,
+            } => format!("Confirm in Rise to delete the environment {environment} of {project}"),
+        }
+    }
 }
 
 /// The page where the user confirms `id`.
@@ -114,6 +141,27 @@ pub async fn status(
             },
         },
     )
+}
+
+/// The action confirmation `id` asks for, if it is grant `grant_id`'s and
+/// hasn't expired.
+pub async fn action_for_grant(
+    state: &AppState,
+    grant_id: Uuid,
+    id: Uuid,
+) -> anyhow::Result<Option<Action>> {
+    Ok(
+        match connector_confirmations::find(&state.db_pool, id).await? {
+            Some(c) if c.grant_id == grant_id => Some(serde_json::from_value(c.payload)?),
+            _ => None,
+        },
+    )
+}
+
+/// Record that the user declined confirmation `id` in their MCP client.
+/// False if it was no longer pending.
+pub async fn decline(state: &AppState, id: Uuid) -> anyhow::Result<bool> {
+    connector_confirmations::settle(&state.db_pool, id, "denied").await
 }
 
 /// The CLI login a connector would approve.

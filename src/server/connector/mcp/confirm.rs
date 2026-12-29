@@ -1,23 +1,80 @@
 //! Tools whose action the user confirms in the browser (ADR-0007 phase 3).
-//! Each returns a link for the user and a confirmation id the agent polls
-//! with `get_confirmation_status`.
+//!
+//! A client that declares URL-mode elicitation gets it: the tool answers
+//! `input_required` with the confirmation page, the client opens it for the
+//! user and retries the call with the confirmation id as `requestState`, and
+//! the retry reports the outcome. Other clients get the link and a
+//! confirmation id to poll with `get_confirmation_status`.
+
+use std::time::Duration;
 
 use super::{principal, respond, RiseMcp};
-use crate::server::auth::device::DeviceFlow;
+use crate::server::auth::device::{normalize_user_code, DeviceFlow};
 use crate::server::connector::auth::ConnectorPrincipal;
 use crate::server::connector::confirm::{self, Action};
 use crate::server::connector::dispatch::{segment, ApiError};
 use axum::http::StatusCode;
-use rmcp::handler::server::tool::Extension;
+use rmcp::handler::server::tool::{Extension, InputResponses, RequestState};
 use rmcp::handler::server::wrapper::Parameters;
-use rmcp::model::CallToolResult;
+use rmcp::model::{
+    CallToolResponse, CallToolResult, ElicitRequest, ElicitRequestParams, ElicitResult,
+    ElicitationAction, InputRequest, InputRequests, InputRequiredResult, ProtocolVersion,
+};
 use rmcp::schemars::{self, JsonSchema};
-use rmcp::{tool, tool_router, ErrorData};
+use rmcp::service::RequestContext;
+use rmcp::{tool, tool_router, ErrorData, RoleServer};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
 type Parts = axum::http::request::Parts;
+
+/// The key of the one input request a confirming tool makes.
+const INPUT_KEY: &str = "confirm";
+/// How long a retry waits for the user to decide on the page they opened.
+const DECISION_WAIT: Duration = Duration::from_secs(30);
+const DECISION_POLL: Duration = Duration::from_secs(1);
+
+/// What a client sent back when it retried a confirming tool.
+struct Retry {
+    id: Uuid,
+    /// The user's answer to the URL elicitation, if the client sent one.
+    answer: Option<ElicitationAction>,
+}
+
+fn retry_of(state: RequestState, responses: InputResponses) -> Option<Result<Retry, ApiError>> {
+    let state = state.0?;
+    Some(
+        state
+            .parse()
+            .map_err(|_| ApiError::new(StatusCode::BAD_REQUEST, "Invalid request state"))
+            .map(|id| Retry {
+                id,
+                answer: responses
+                    .0
+                    .and_then(|mut responses| responses.remove(INPUT_KEY))
+                    .and_then(|response| serde_json::from_value::<ElicitResult>(response).ok())
+                    .map(|result| result.action),
+            }),
+    )
+}
+
+/// Whether the request's client can be sent a URL elicitation as an
+/// `input_required` result.
+fn elicits_urls(ctx: &RequestContext<RoleServer>) -> bool {
+    let current = ctx
+        .protocol_version()
+        .is_some_and(|v| v.as_str() >= ProtocolVersion::V_2026_07_28.as_str());
+    current
+        && ctx
+            .client_capabilities()
+            .and_then(|caps| caps.elicitation)
+            .is_some_and(|elicitation| elicitation.url.is_some())
+}
+
+fn complete(result: Result<Value, ApiError>) -> Result<CallToolResponse, ErrorData> {
+    respond(result).map(Into::into)
+}
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct DeleteProjectArgs {
@@ -60,8 +117,8 @@ pub struct ConfirmationArgs {
 impl RiseMcp {
     #[tool(
         description = "Delete a project, its deployments and its configuration, once the user \
-                       confirms in the browser. Returns a link to give the user; then poll \
-                       `get_confirmation_status`.",
+                       confirms in the browser. If it answers `pending`, give the user its link \
+                       and poll `get_confirmation_status`.",
         annotations(
             read_only_hint = false,
             destructive_hint = true,
@@ -72,31 +129,33 @@ impl RiseMcp {
     async fn delete_project(
         &self,
         Extension(parts): Extension<Parts>,
+        ctx: RequestContext<RoleServer>,
+        state: RequestState,
+        responses: InputResponses,
         Parameters(args): Parameters<DeleteProjectArgs>,
-    ) -> Result<CallToolResult, ErrorData> {
+    ) -> Result<CallToolResponse, ErrorData> {
         let principal = principal(&parts)?;
-        let result = async {
+        let action = Action::DeleteProject {
+            project: args.project.clone(),
+        };
+        if let Some(retry) = retry_of(state, responses) {
+            return self.resume(&principal, action, retry).await;
+        }
+        let checked = async {
             let project = segment("project", &args.project)?;
             // Refuse a project the connector can't see before bothering the user.
             self.dispatcher
                 .get(&principal, &format!("/projects/{project}"))
-                .await?;
-            self.ask(
-                &principal,
-                Action::DeleteProject {
-                    project: args.project,
-                },
-            )
-            .await
+                .await
         }
         .await;
-        respond(result)
+        self.ask(&principal, &ctx, checked.map(|_| action)).await
     }
 
     #[tool(
         description = "Delete an environment of a project, stopping its deployments, once the \
-                       user confirms in the browser. Returns a link to give the user; then poll \
-                       `get_confirmation_status`.",
+                       user confirms in the browser. If it answers `pending`, give the user its link \
+                       and poll `get_confirmation_status`.",
         annotations(
             read_only_hint = false,
             destructive_hint = true,
@@ -107,34 +166,36 @@ impl RiseMcp {
     async fn delete_environment(
         &self,
         Extension(parts): Extension<Parts>,
+        ctx: RequestContext<RoleServer>,
+        state: RequestState,
+        responses: InputResponses,
         Parameters(args): Parameters<DeleteEnvironmentArgs>,
-    ) -> Result<CallToolResult, ErrorData> {
+    ) -> Result<CallToolResponse, ErrorData> {
         let principal = principal(&parts)?;
-        let result = async {
+        let action = Action::DeleteEnvironment {
+            project: args.project.clone(),
+            environment: args.environment.clone(),
+        };
+        if let Some(retry) = retry_of(state, responses) {
+            return self.resume(&principal, action, retry).await;
+        }
+        let checked = async {
             let path = format!(
                 "/projects/{}/environments/{}",
                 segment("project", &args.project)?,
                 segment("environment", &args.environment)?
             );
-            self.dispatcher.get(&principal, &path).await?;
-            self.ask(
-                &principal,
-                Action::DeleteEnvironment {
-                    project: args.project,
-                    environment: args.environment,
-                },
-            )
-            .await
+            self.dispatcher.get(&principal, &path).await
         }
         .await;
-        respond(result)
+        self.ask(&principal, &ctx, checked.map(|_| action)).await
     }
 
     #[tool(
         description = "Ask the user to enter a secret value you must not see (an API key, a \
                        database password, ...). They type it on a Rise page, which stores it as \
-                       a secret variable. Returns a link to give the user; then poll \
-                       `get_confirmation_status`. For a random secret, use `generate_secret`.",
+                       a secret variable. If it answers `pending`, give the user its link \
+                       and poll `get_confirmation_status`. For a random secret, use `generate_secret`.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -145,35 +206,38 @@ impl RiseMcp {
     async fn request_secret(
         &self,
         Extension(parts): Extension<Parts>,
+        ctx: RequestContext<RoleServer>,
+        state: RequestState,
+        responses: InputResponses,
         Parameters(args): Parameters<RequestSecretArgs>,
-    ) -> Result<CallToolResult, ErrorData> {
+    ) -> Result<CallToolResponse, ErrorData> {
         let principal = principal(&parts)?;
-        let result = async {
+        let action = Action::SecretInput {
+            project: args.project.clone(),
+            key: args.key.clone(),
+            environment: args.environment.clone(),
+        };
+        if let Some(retry) = retry_of(state, responses) {
+            return self.resume(&principal, action, retry).await;
+        }
+        let checked = async {
             let project = segment("project", &args.project)?;
             segment("key", &args.key)?;
             self.dispatcher
                 .get(&principal, &format!("/projects/{project}"))
-                .await?;
-            self.ask(
-                &principal,
-                Action::SecretInput {
-                    project: args.project,
-                    key: args.key,
-                    environment: args.environment,
-                },
-            )
-            .await
+                .await
         }
         .await;
-        respond(result)
+        self.ask(&principal, &ctx, checked.map(|_| action)).await
     }
 
     #[tool(
         description = "Sign in a Rise CLI for the user, e.g. to deploy (which this connector \
                        can't). Have the user (or yourself, in their terminal) run `rise login \
                        --device`, optionally with `--scope <project>=<preset>`, and pass the \
-                       code it prints. The user confirms in the browser; the CLI then holds at \
-                       most what they allowed this connection to approve.",
+                       code it prints. The user confirms in the browser; if it answers \
+                       `pending`, give them its link and poll `get_confirmation_status`. The CLI \
+                       then holds at most what they allowed this connection to approve.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -184,10 +248,19 @@ impl RiseMcp {
     async fn approve_cli_login(
         &self,
         Extension(parts): Extension<Parts>,
+        ctx: RequestContext<RoleServer>,
+        state: RequestState,
+        responses: InputResponses,
         Parameters(args): Parameters<CliLoginArgs>,
-    ) -> Result<CallToolResult, ErrorData> {
+    ) -> Result<CallToolResponse, ErrorData> {
         let principal = principal(&parts)?;
-        let result = async {
+        if let Some(retry) = retry_of(state, responses) {
+            let action = Action::CliLogin {
+                user_code: normalize_user_code(&args.user_code).unwrap_or(args.user_code),
+            };
+            return self.resume(&principal, action, retry).await;
+        }
+        let action = async {
             if principal.0.grant.cli_login.is_none() {
                 return Err(ApiError::new(
                     StatusCode::FORBIDDEN,
@@ -199,16 +272,12 @@ impl RiseMcp {
                 .lookup(None, None, &args.user_code)
                 .await
                 .map_err(|e| ApiError::new(e.status, e.message))?;
-            self.ask(
-                &principal,
-                Action::CliLogin {
-                    user_code: device.user_code,
-                },
-            )
-            .await
+            Ok(Action::CliLogin {
+                user_code: device.user_code,
+            })
         }
         .await;
-        respond(result)
+        self.ask(&principal, &ctx, action).await
     }
 
     #[tool(
@@ -243,20 +312,125 @@ fn internal(e: anyhow::Error) -> ApiError {
 }
 
 impl RiseMcp {
-    /// Record `action` for confirmation and tell the agent how to proceed.
-    async fn ask(&self, principal: &ConnectorPrincipal, action: Action) -> Result<Value, ApiError> {
-        let id = confirm::create(&self.state, principal.0.grant.id, &action)
-            .await
-            .map_err(internal)?;
+    /// Record `action` for confirmation: an `input_required` URL elicitation
+    /// for a client that can open the page itself, else the link and a
+    /// confirmation id to poll.
+    async fn ask(
+        &self,
+        principal: &ConnectorPrincipal,
+        ctx: &RequestContext<RoleServer>,
+        action: Result<Action, ApiError>,
+    ) -> Result<CallToolResponse, ErrorData> {
+        let action = match action {
+            Ok(action) => action,
+            Err(error) => return complete(Err(error)),
+        };
+        let id = match confirm::create(&self.state, principal.0.grant.id, &action).await {
+            Ok(id) => id,
+            Err(e) => return complete(Err(internal(e))),
+        };
         let url = confirm::confirmation_url(&self.state.public_url, id);
-        Ok(json!({
-            "status": "pending",
-            "confirmation_id": id,
-            "confirmation_url": url,
-            "next": format!(
-                "Ask the user to open {url} in their browser and confirm (it expires in 15 \
-                 minutes), then call get_confirmation_status."
-            ),
-        }))
+        if !elicits_urls(ctx) {
+            return complete(Ok(pending(id, &url)));
+        }
+        let elicitation = ElicitRequest::new(ElicitRequestParams::UrlElicitationParams {
+            meta: None,
+            message: action.summary(),
+            url,
+            elicitation_id: id.to_string(),
+        });
+        let requests = InputRequests::from([(
+            INPUT_KEY.to_string(),
+            InputRequest::Elicitation(elicitation),
+        )]);
+        // The id is a handle, not state: the confirmation lives in the
+        // database, bound to this grant, and `resume` checks both.
+        Ok(InputRequiredResult::new(Some(requests), Some(id.to_string())).into())
     }
+
+    /// Finish a confirming call the client retried after a URL elicitation:
+    /// record a refusal, or wait briefly for the user's decision on the page.
+    async fn resume(
+        &self,
+        principal: &ConnectorPrincipal,
+        action: Action,
+        retry: Result<Retry, ApiError>,
+    ) -> Result<CallToolResponse, ErrorData> {
+        let result = async {
+            let retry = retry?;
+            let grant = principal.0.grant.id;
+            match confirm::action_for_grant(&self.state, grant, retry.id)
+                .await
+                .map_err(internal)?
+            {
+                None => {
+                    return Err(ApiError::new(
+                        StatusCode::NOT_FOUND,
+                        "The confirmation expired or doesn't exist; call the tool again",
+                    ))
+                }
+                Some(stored) if stored != action => {
+                    return Err(ApiError::new(
+                        StatusCode::BAD_REQUEST,
+                        "The request state belongs to a different action",
+                    ))
+                }
+                Some(_) => {}
+            }
+            if matches!(
+                retry.answer,
+                Some(ElicitationAction::Decline | ElicitationAction::Cancel)
+            ) {
+                confirm::decline(&self.state, retry.id)
+                    .await
+                    .map_err(internal)?;
+            }
+            let mut waited = Duration::ZERO;
+            let status = loop {
+                let status = confirm::status(&self.state, grant, retry.id)
+                    .await
+                    .map_err(internal)?;
+                if status.status != "pending" || waited >= DECISION_WAIT {
+                    break status;
+                }
+                tokio::time::sleep(DECISION_POLL).await;
+                waited += DECISION_POLL;
+            };
+            let url = confirm::confirmation_url(&self.state.public_url, retry.id);
+            match status.status.as_str() {
+                "confirmed" => Ok(serde_json::to_value(status).unwrap_or_default()),
+                "pending" => Ok(pending(retry.id, &url)),
+                "denied" => Err(ApiError::new(
+                    StatusCode::FORBIDDEN,
+                    "The user declined; nothing was changed",
+                )),
+                "failed" => Err(ApiError::new(
+                    StatusCode::CONFLICT,
+                    format!(
+                        "The user confirmed, but it failed: {}",
+                        status.outcome.as_deref().unwrap_or("unknown error")
+                    ),
+                )),
+                _ => Err(ApiError::new(
+                    StatusCode::NOT_FOUND,
+                    "The confirmation expired; call the tool again",
+                )),
+            }
+        }
+        .await;
+        complete(result)
+    }
+}
+
+/// The answer for a confirmation the user hasn't decided yet.
+fn pending(id: Uuid, url: &str) -> Value {
+    json!({
+        "status": "pending",
+        "confirmation_id": id,
+        "confirmation_url": url,
+        "next": format!(
+            "Ask the user to open {url} in their browser and confirm (it expires in 15 \
+             minutes), then call get_confirmation_status."
+        ),
+    })
 }

@@ -496,13 +496,18 @@ harness backend.
 Where the implementation (`src/server/connector/`, the `/connect` pages in
 `frontend/`) refines or departs from the decision above:
 
-- **Confirmations use a link for every client.** Tools that need a human
-  confirmation (§7, §8, `delete_*`) return a `/connect/confirm/<id>` link and
-  a confirmation id; `get_confirmation_status` (for all of them, not only CLI
-  logins) reports `pending`, `confirmed`, `failed`, `denied` or `expired`. The
-  server doesn't issue URL-mode elicitation yet: in stateless Streamable HTTP
-  it needs the multi-round-trip form of protocol 2026-07-28. Links expire
-  after 15 minutes. The confirmation is carried out through the typed API as
+- **Confirmations are a `/connect/confirm/<id>` page.** Tools that need a
+  human confirmation (§7, §8, `delete_*`) record one and point the user at its
+  page. A client on protocol 2026-07-28 that declares URL-mode elicitation
+  gets it as a multi round-trip request: the call answers `input_required`
+  with the page and the confirmation id as `requestState`; the client opens
+  the page and retries; the retry records a decline, or waits up to 30 s for
+  the user's decision and returns the outcome. The id is only a handle: the
+  retry must come from the same grant and describe the same action. Other
+  clients, and a retry that is still undecided, get the link and the id;
+  `get_confirmation_status` reports `pending`, `confirmed`, `failed`, `denied`
+  or `expired`. Form-mode elicitation is never used: it would let the client
+  that holds the token confirm for the user. Pages expire after 15 minutes. The confirmation is carried out through the typed API as
   the connector, so the grant's ceiling still bounds it.
 - **Connectors never deploy or read values, even on a full grant.**
   `(create, Deployment)`, `(update, Deployment, status)`,

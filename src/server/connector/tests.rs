@@ -90,6 +90,46 @@ impl Harness {
         let (status, _, body) = self.send(request).await;
         (status, body)
     }
+
+    /// A `tools/call` in protocol 2026-07-28 from a client declaring
+    /// URL-mode elicitation; `extra` adds `requestState`/`inputResponses`.
+    async fn call_tool_eliciting(
+        &self,
+        token: &str,
+        name: &str,
+        arguments: Value,
+        extra: Value,
+    ) -> (StatusCode, Value) {
+        let mut params = json!({
+            "name": name,
+            "arguments": arguments,
+            "_meta": {
+                "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                "io.modelcontextprotocol/clientInfo": {"name": "test-client", "version": "1.0"},
+                "io.modelcontextprotocol/clientCapabilities": {"elicitation": {"url": {}}},
+            },
+        });
+        if let Value::Object(extra) = extra {
+            params.as_object_mut().unwrap().extend(extra);
+        }
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri("/mcp")
+            .header(header::HOST, "rise.example.com")
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::ACCEPT, "application/json, text/event-stream")
+            .header("mcp-protocol-version", "2026-07-28")
+            .header("mcp-method", "tools/call")
+            .header("mcp-name", name)
+            .body(Body::from(
+                json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params})
+                    .to_string(),
+            ))
+            .unwrap();
+        let (status, _, body) = self.send(request).await;
+        (status, body)
+    }
 }
 
 async fn harness(pool: PgPool) -> (Harness, crate::server::auth::browser_flow_tests::Fixture) {
@@ -800,4 +840,150 @@ async fn a_connector_signs_in_a_cli_within_its_ceiling(pool: PgPool) {
     assert_eq!(status, StatusCode::NO_CONTENT);
     let (status, _, _) = harness.get("/api/v1/projects/demo", &cli).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+/// The confirmation id and page of an `input_required` URL elicitation.
+fn url_elicitation(body: &Value) -> (String, String) {
+    let result = &body["result"];
+    assert_eq!(result["resultType"], json!("input_required"), "{body}");
+    let request = &result["inputRequests"]["confirm"];
+    assert_eq!(request["method"], json!("elicitation/create"), "{body}");
+    assert_eq!(request["params"]["mode"], json!("url"), "{body}");
+    let id = result["requestState"].as_str().unwrap().to_string();
+    assert_eq!(
+        request["params"]["url"],
+        json!(format!("https://rise.example.com/connect/confirm/{id}"))
+    );
+    (
+        id,
+        request["params"]["message"].as_str().unwrap().to_string(),
+    )
+}
+
+fn retry_with(id: &str, action: &str) -> Value {
+    json!({"requestState": id, "inputResponses": {"confirm": {"action": action}}})
+}
+
+#[sqlx::test]
+async fn clients_with_url_elicitation_open_the_confirmation_themselves(pool: PgPool) {
+    let (harness, fixture) = harness(pool).await;
+    let tokens = connect(
+        &harness,
+        json!({"access": {"kind": "restricted", "grants": [{"project": "demo", "preset": "manage"}]}}),
+    )
+    .await;
+    let token = tokens["access_token"].as_str().unwrap();
+    let args = json!({"project": "demo"});
+    let (status, body) = harness
+        .call_tool_eliciting(token, "delete_project", args.clone(), json!({}))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (id, message) = url_elicitation(&body);
+    assert!(message.contains("demo"), "{message}");
+
+    // The user confirms on the page the client opened; the retry finishes.
+    let (status, _, confirmed) = harness
+        .post_json(
+            &format!("/api/v1/connector/confirmations/{id}/confirm"),
+            &harness.session,
+            json!({}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{confirmed}");
+    let (_, body) = harness
+        .call_tool_eliciting(token, "delete_project", args, retry_with(&id, "accept"))
+        .await;
+    assert_eq!(
+        body["result"]["structuredContent"]["status"],
+        json!("confirmed"),
+        "{body}"
+    );
+    // `confirmed` is recorded only once the delete went through.
+    let project = crate::db::projects::find_by_name(&fixture.state.db_pool, "demo")
+        .await
+        .unwrap();
+    assert!(
+        project.is_none_or(|p| p.status != crate::db::models::ProjectStatus::Running),
+        "the project is being deleted"
+    );
+}
+
+#[sqlx::test]
+async fn declining_in_the_client_denies_the_confirmation(pool: PgPool) {
+    let (harness, fixture) = harness(pool).await;
+    let tokens = connect(
+        &harness,
+        json!({"access": {"kind": "restricted", "grants": [{"project": "demo", "preset": "manage"}]}}),
+    )
+    .await;
+    let token = tokens["access_token"].as_str().unwrap();
+    let args = json!({"project": "demo", "key": "STRIPE_KEY"});
+    let (_, body) = harness
+        .call_tool_eliciting(token, "request_secret", args.clone(), json!({}))
+        .await;
+    let (id, _) = url_elicitation(&body);
+
+    // A state echoed into a different call is refused.
+    let (_, body) = harness
+        .call_tool_eliciting(
+            token,
+            "request_secret",
+            json!({"project": "demo", "key": "OTHER"}),
+            retry_with(&id, "accept"),
+        )
+        .await;
+    assert_eq!(body["result"]["isError"], json!(true), "{body}");
+    let (_, body) = harness
+        .call_tool_eliciting(
+            token,
+            "delete_project",
+            json!({"project": "demo"}),
+            retry_with(&id, "accept"),
+        )
+        .await;
+    assert_eq!(body["result"]["isError"], json!(true), "{body}");
+
+    let (_, body) = harness
+        .call_tool_eliciting(token, "request_secret", args, retry_with(&id, "decline"))
+        .await;
+    assert_eq!(body["result"]["isError"], json!(true), "{body}");
+    assert!(tool_text(&body).contains("declined"), "{body}");
+    let (status, _, view) = harness
+        .get(
+            &format!("/api/v1/connector/confirmations/{id}"),
+            &harness.session,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{view}");
+    assert_eq!(view["status"], json!("denied"));
+
+    // Another grant's client can't resume it.
+    let other = connect(
+        &harness,
+        json!({"access": {"kind": "restricted", "grants": [{"project": "demo", "preset": "manage"}]}}),
+    )
+    .await;
+    let (_, body) = harness
+        .call_tool_eliciting(
+            other["access_token"].as_str().unwrap(),
+            "request_secret",
+            json!({"project": "demo", "key": "STRIPE_KEY"}),
+            retry_with(&id, "accept"),
+        )
+        .await;
+    assert_eq!(body["result"]["isError"], json!(true), "{body}");
+    assert!(tool_text(&body).contains("expired"), "{body}");
+    let project = crate::db::projects::find_by_name(&fixture.state.db_pool, "demo")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(crate::db::env_vars::get_project_env_var(
+        &fixture.state.db_pool,
+        project.id,
+        "STRIPE_KEY",
+        None
+    )
+    .await
+    .unwrap()
+    .is_none());
 }

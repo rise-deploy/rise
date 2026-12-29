@@ -75,7 +75,7 @@ you approved. A project the agent creates is added to its access right away.
   password) and store it as a protected secret. Nobody, the agent included,
   can read it back; deployments receive it as an environment variable.
 - `request_secret` is for values only you have, such as a third-party API key.
-  The agent gives you a link; you type the value on a Rise page, and it goes
+  You type the value on a Rise confirmation page, and it goes
   straight to Rise.
 
 `set_env_var` with `secret: true` also stores a secret, but the agent wrote
@@ -84,10 +84,11 @@ the value, so it has seen it.
 ### Confirmations
 
 Deleting a project or environment, entering a secret, and signing in a CLI
-need your confirmation. The agent gives you a link to
-`https://<rise>/connect/confirm/…`; open it while signed in to Rise, check what
-it does, and confirm or deny. The agent learns the outcome with
-`get_confirmation_status`. A link expires after 15 minutes.
+need your confirmation on a Rise page, `https://<rise>/connect/confirm/…`.
+Clients that support it (URL-mode elicitation) offer to open the page for you
+and get the outcome when you're done; with others, the agent gives you the link
+and checks back with `get_confirmation_status`. Open it while signed in to
+Rise, check what it does, and confirm or deny. A page expires after 15 minutes.
 
 ## Deploying
 
@@ -95,7 +96,7 @@ To deploy, the agent signs in a CLI with your confirmation:
 
 1. It runs `rise login --device` (optionally `--scope <project>=deploy`) and
    passes the printed code to `approve_cli_login`.
-2. You open the confirmation link, check that the code matches the terminal,
+2. You open the confirmation page, check that the code matches the terminal,
    and confirm.
 3. The CLI is signed in with at most the access you allowed the connector to
    approve, and the agent runs `rise deploy`.
