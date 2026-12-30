@@ -55,7 +55,7 @@ pub struct EnvironmentArgs {
     /// Whether this is a production environment.
     #[serde(default)]
     pub is_production: Option<bool>,
-    /// Display color, e.g. `green`, `blue`, `amber`.
+    /// Display color: `green`, `blue`, `yellow`, `red`, `purple`, `orange` or `gray`.
     #[serde(default)]
     pub color: Option<String>,
     /// The deployment group whose deployments serve the environment's primary URL.
