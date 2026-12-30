@@ -122,31 +122,8 @@ impl Dispatcher {
         body: Option<impl Serialize>,
         user_confirmed: bool,
     ) -> Result<Value, ApiError> {
-        let mut builder = Request::builder()
-            .method(method)
-            .uri(format!("/api/v1{path}"));
-        let body =
-            match body {
-                Some(body) => {
-                    builder = builder.header(header::CONTENT_TYPE, "application/json");
-                    Body::from(serde_json::to_vec(&body).map_err(|e| {
-                        ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
-                    })?)
-                }
-                None => Body::empty(),
-            };
-        let mut request = builder
-            .body(body)
-            .map_err(|e| ApiError::invalid(format!("Invalid request: {e}")))?;
-        request.extensions_mut().insert(principal.clone());
-        if user_confirmed {
-            request.extensions_mut().insert(UserConfirmed);
-        }
-
-        let response = match self.router.clone().oneshot(request).await {
-            Ok(response) => response,
-            Err(never) => match never {},
-        };
+        let request = request(principal, method, path, body, user_confirmed)?;
+        let response = self.oneshot(request).await;
         let status = response.status();
         let bytes = axum::body::to_bytes(response.into_body(), MAX_RESPONSE_BYTES)
             .await
@@ -177,8 +154,7 @@ impl Dispatcher {
         project: &str,
         service_account: &str,
     ) -> Result<String, ApiError> {
-        let project = segment("project", project)?;
-        let base = format!("/projects/{project}/service-accounts");
+        let base = project_path(project, "/service-accounts")?;
         let listed = self.get(principal, &base).await?;
         let accounts = listed
             .get("service_accounts")
@@ -204,6 +180,13 @@ impl Dispatcher {
 }
 
 impl Dispatcher {
+    async fn oneshot(&self, request: Request<Body>) -> axum::response::Response {
+        match self.router.clone().oneshot(request).await {
+            Ok(response) => response,
+            Err(never) => match never {},
+        }
+    }
+
     /// `GET /api/v1{path}` on a server-sent-events route that ends on its own
     /// (logs without `follow`): the `(event, data)` pairs it sent, up to the
     /// first `page_complete`/`backlog_complete`, within a time limit.
@@ -213,17 +196,10 @@ impl Dispatcher {
         path: &str,
     ) -> Result<Vec<(String, Value)>, ApiError> {
         use futures::StreamExt;
-        let mut request = Request::builder()
-            .method(Method::GET)
-            .uri(format!("/api/v1{path}"))
-            .header(header::ACCEPT, "text/event-stream")
-            .body(Body::empty())
-            .map_err(|e| ApiError::invalid(format!("Invalid request: {e}")))?;
-        request.extensions_mut().insert(principal.clone());
-        let response = match self.router.clone().oneshot(request).await {
-            Ok(response) => response,
-            Err(never) => match never {},
-        };
+        let mut request = request(principal, Method::GET, path, None::<()>, false)?;
+        let accept = axum::http::HeaderValue::from_static("text/event-stream");
+        request.headers_mut().insert(header::ACCEPT, accept);
+        let response = self.oneshot(request).await;
         let status = response.status();
         if !status.is_success() {
             let bytes = axum::body::to_bytes(response.into_body(), MAX_RESPONSE_BYTES)
@@ -355,6 +331,47 @@ pub fn segment(what: &str, value: &str) -> Result<String, ApiError> {
             "'{value}' is not a valid {what}"
         )))
     }
+}
+
+/// A request to `/api/v1{path}` as the connector, with an optional JSON body.
+fn request(
+    principal: &ConnectorPrincipal,
+    method: Method,
+    path: &str,
+    body: Option<impl Serialize>,
+    user_confirmed: bool,
+) -> Result<Request<Body>, ApiError> {
+    let mut builder = Request::builder()
+        .method(method)
+        .uri(format!("/api/v1{path}"));
+    let body = match body {
+        Some(body) => {
+            builder = builder.header(header::CONTENT_TYPE, "application/json");
+            Body::from(
+                serde_json::to_vec(&body)
+                    .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?,
+            )
+        }
+        None => Body::empty(),
+    };
+    let mut request = builder
+        .body(body)
+        .map_err(|e| ApiError::invalid(format!("Invalid request: {e}")))?;
+    request.extensions_mut().insert(principal.clone());
+    if user_confirmed {
+        request.extensions_mut().insert(UserConfirmed);
+    }
+    Ok(request)
+}
+
+/// `body` with `None` fields left out.
+pub fn compact(pairs: &[(&str, Option<Value>)]) -> Value {
+    Value::Object(
+        pairs
+            .iter()
+            .filter_map(|(k, v)| v.clone().map(|v| (k.to_string(), v)))
+            .collect(),
+    )
 }
 
 /// `/projects/{project}{rest}`.

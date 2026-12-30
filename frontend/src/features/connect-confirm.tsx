@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { errorText, isApiError } from '../lib/api-error';
-import { signInAgain } from '../lib/auth';
-import { Alert, Button, Field, Input, KV, KVRow, Panel, PanelBody, PanelHead } from '../components/r-ui';
+import { REAUTH_FAILED, signInAgain } from '../lib/auth';
+import { Alert, Field, Input, KV, KVRow, PanelBody, PanelHead } from '../components/r-ui';
 import {
     confirmAction,
     ConnectorAction,
@@ -9,7 +9,8 @@ import {
     denyAction,
     getConfirmation,
 } from '../lib/connector-api';
-import type { AccessRequest } from './device-access-editor';
+import { ApprovalButtons, ApprovalLoading, ApprovalNotice, ApprovalPage } from './approval-page';
+import { describeAccess } from './device-access-editor';
 
 type Phase =
     | { kind: 'loading' }
@@ -17,7 +18,7 @@ type Phase =
     | { kind: 'done'; message: string; tone: 'info' | 'err' }
     | { kind: 'error'; message: string };
 
-const REAUTH_FAILED = 'Rise could not confirm a recent sign-in. Sign out, sign in again, and reopen the link.';
+const REAUTH_RETRY = `${REAUTH_FAILED} Then reopen the link.`;
 
 function title(action: ConnectorAction): string {
     switch (action.kind) {
@@ -28,13 +29,6 @@ function title(action: ConnectorAction): string {
         case 'create_service_account': return `Let a CI system deploy ${action.project}?`;
         case 'update_service_account': return `Change service account ${action.service_account}?`;
     }
-}
-
-function describeAccess(access: AccessRequest): string {
-    if (access.kind === 'full') return 'Full access: everything you can do in Rise';
-    return access.grants
-        .map((g) => `${g.environment ? `${g.project}/${g.environment}` : g.project}: ${g.preset ?? g.permissions?.join(', ') ?? ''}`)
-        .join(' · ');
 }
 
 /** Confirm or deny an action a connected app asked for (ADR-0007 §7–§9). */
@@ -60,7 +54,7 @@ export function ConfirmConnectorAction({ confirmationId }: { confirmationId: str
                 return;
             }
             if (confirmation.reauth_required) {
-                if (!signInAgain()) setPhase({ kind: 'error', message: REAUTH_FAILED });
+                if (!signInAgain()) setPhase({ kind: 'error', message: REAUTH_RETRY });
                 return;
             }
             setPhase({ kind: 'confirm', confirmation });
@@ -88,7 +82,7 @@ export function ConfirmConnectorAction({ confirmationId }: { confirmationId: str
             }
         } catch (err) {
             if (approve && isApiError(err, 401) && signInAgain()) return;
-            setPhase({ kind: 'error', message: isApiError(err, 401) ? REAUTH_FAILED : errorText(err) });
+            setPhase({ kind: 'error', message: isApiError(err, 401) ? REAUTH_RETRY : errorText(err) });
         } finally {
             setBusy(false);
             setValue('');
@@ -104,148 +98,128 @@ export function ConfirmConnectorAction({ confirmationId }: { confirmationId: str
     };
 
     return (
-        <section style={{ maxWidth: 560, margin: '0 auto' }}>
-            <div className="r-page-head">
-                <div className="title-stack">
-                    <h1 className="r-page-title">Confirm an action</h1>
-                    <div className="r-page-sub">A connected app asks you to confirm something it can't do alone.</div>
-                </div>
-            </div>
-            <Panel>
-                {phase.kind === 'loading' && (
-                    <PanelBody>
-                        <div style={{ display: 'flex', justifyContent: 'center', padding: 24 }}>
-                            <span className="r-spinner lg" />
-                        </div>
-                    </PanelBody>
-                )}
+        <ApprovalPage title="Confirm an action" sub="A connected app asks you to confirm something it can't do alone.">
+            {phase.kind === 'loading' && <ApprovalLoading />}
 
-                {phase.kind === 'confirm' && (() => {
-                    const { confirmation } = phase;
-                    const action = confirmation.action;
-                    const problem = blocker(confirmation);
-                    const destructive = action.kind === 'delete_project' || action.kind === 'delete_environment';
-                    return (
-                        <>
-                            <PanelHead title={title(action)} sub={`Asked by ${confirmation.client.name} (${confirmation.client.host})`} />
-                            <PanelBody>
-                                <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-                                    {action.kind === 'delete_project' && (
-                                        <>
-                                            <Alert tone="warn" icon="info">
-                                                This stops every deployment of <strong>{action.project}</strong> and deletes
-                                                its environments, variables, domains and service accounts. It can't be undone.
-                                            </Alert>
-                                            <Field label={`Type ${action.project} to confirm`}>
-                                                <Input value={typedName} onChange={(e) => setTypedName(e.target.value)} className="mono" />
-                                            </Field>
-                                        </>
-                                    )}
-                                    {action.kind === 'delete_environment' && (
+            {phase.kind === 'confirm' && (() => {
+                const { confirmation } = phase;
+                const action = confirmation.action;
+                const problem = blocker(confirmation);
+                const destructive = action.kind === 'delete_project' || action.kind === 'delete_environment';
+                return (
+                    <>
+                        <PanelHead title={title(action)} sub={`Asked by ${confirmation.client.name} (${confirmation.client.host})`} />
+                        <PanelBody>
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+                                {action.kind === 'delete_project' && (
+                                    <>
                                         <Alert tone="warn" icon="info">
-                                            This stops the deployments in <strong>{action.environment}</strong> and deletes its
-                                            variables and domains.
+                                            This stops every deployment of <strong>{action.project}</strong> and deletes
+                                            its environments, variables, domains and service accounts. It can't be undone.
                                         </Alert>
-                                    )}
-                                    {action.kind === 'secret_input' && (
-                                        <>
-                                            <KV>
-                                                <KVRow k="Project">{action.project}</KVRow>
-                                                <KVRow k="Variable"><span className="mono">{action.key}</span></KVRow>
-                                                <KVRow k="Environment">{action.environment ?? 'all (project-wide)'}</KVRow>
-                                            </KV>
-                                            <Field label="Value" hint="Stored encrypted. The app that asked never sees it.">
-                                                <Input
-                                                    type="password"
-                                                    autoComplete="off"
-                                                    value={value}
-                                                    onChange={(e) => setValue(e.target.value)}
-                                                    className="mono"
-                                                />
-                                            </Field>
-                                        </>
-                                    )}
-                                    {action.kind === 'cli_login' && (
-                                        <>
-                                            <div className="mono" style={{ fontSize: 24, fontWeight: 600, letterSpacing: '0.12em', textAlign: 'center' }}>
-                                                {action.user_code}
-                                            </div>
-                                            <KV>
-                                                {confirmation.cli_login?.client_name && <KVRow k="Device">{confirmation.cli_login.client_name}</KVRow>}
-                                                {confirmation.cli_login?.client_ip && <KVRow k="IP address">{confirmation.cli_login.client_ip}</KVRow>}
-                                                {confirmation.cli_login?.access && (
-                                                    <KVRow k="Access">{describeAccess(confirmation.cli_login.access)}</KVRow>
-                                                )}
-                                            </KV>
-                                            <Alert tone="warn" icon="info">
-                                                Only confirm if this code matches the one in the terminal you or your agent just
-                                                started. The CLI can deploy with the access above.
-                                            </Alert>
-                                        </>
-                                    )}
-                                    {(action.kind === 'create_service_account' || action.kind === 'update_service_account') && (
-                                        <>
-                                            <KV>
-                                                <KVRow k="Project">{action.project}</KVRow>
-                                                {action.kind === 'update_service_account' && (
-                                                    <KVRow k="Service account"><span className="mono">{action.service_account}</span></KVRow>
-                                                )}
-                                                {action.issuer_url !== undefined && (
-                                                    <KVRow k="Token issuer"><span className="mono">{action.issuer_url}</span></KVRow>
-                                                )}
-                                                {action.claims !== undefined && (
-                                                    <KVRow k="Required claims">
-                                                        <span className="mono">
-                                                            {Object.entries(action.claims).map(([k, v]) => `${k} = ${v}`).join(', ')}
-                                                        </span>
-                                                    </KVRow>
-                                                )}
-                                                {action.allowed_environments !== undefined && (
-                                                    <KVRow k="Environments">
-                                                        {action.allowed_environments.length > 0 ? action.allowed_environments.join(', ') : 'all'}
-                                                    </KVRow>
-                                                )}
-                                            </KV>
-                                            <Alert tone="warn" icon="info">
-                                                Anyone who can get a token from this issuer with these claims can deploy
-                                                code to the project, and that code can read its secrets. Only confirm if you
-                                                recognize the issuer and the claims.
-                                            </Alert>
-                                        </>
-                                    )}
-                                    {problem && action.kind === 'cli_login' && <Alert tone="err" icon="info">{problem}</Alert>}
-                                    <div style={{ display: 'flex', gap: 8 }}>
-                                        <Button
-                                            variant={destructive ? 'danger' : 'primary'}
-                                            icon="check"
-                                            loading={busy}
-                                            disabled={problem !== null}
-                                            onClick={() => decide(confirmation, true)}
-                                        >
-                                            {destructive ? 'Delete' : 'Confirm'}
-                                        </Button>
-                                        <Button icon="close" disabled={busy} onClick={() => decide(confirmation, false)}>
-                                            Deny
-                                        </Button>
-                                    </div>
-                                </div>
-                            </PanelBody>
-                        </>
-                    );
-                })()}
+                                        <Field label={`Type ${action.project} to confirm`}>
+                                            <Input value={typedName} onChange={(e) => setTypedName(e.target.value)} className="mono" />
+                                        </Field>
+                                    </>
+                                )}
+                                {action.kind === 'delete_environment' && (
+                                    <Alert tone="warn" icon="info">
+                                        This stops the deployments in <strong>{action.environment}</strong> and deletes its
+                                        variables and domains.
+                                    </Alert>
+                                )}
+                                {action.kind === 'secret_input' && (
+                                    <>
+                                        <KV>
+                                            <KVRow k="Project">{action.project}</KVRow>
+                                            <KVRow k="Variable"><span className="mono">{action.key}</span></KVRow>
+                                            <KVRow k="Environment">{action.environment ?? 'all (project-wide)'}</KVRow>
+                                        </KV>
+                                        <Field label="Value" hint="Stored encrypted. The app that asked never sees it.">
+                                            <Input
+                                                type="password"
+                                                autoComplete="off"
+                                                value={value}
+                                                onChange={(e) => setValue(e.target.value)}
+                                                className="mono"
+                                            />
+                                        </Field>
+                                    </>
+                                )}
+                                {action.kind === 'cli_login' && (
+                                    <>
+                                        <div className="mono" style={{ fontSize: 24, fontWeight: 600, letterSpacing: '0.12em', textAlign: 'center' }}>
+                                            {action.user_code}
+                                        </div>
+                                        <KV>
+                                            {confirmation.cli_login?.client_name && <KVRow k="Device">{confirmation.cli_login.client_name}</KVRow>}
+                                            {confirmation.cli_login?.client_ip && <KVRow k="IP address">{confirmation.cli_login.client_ip}</KVRow>}
+                                            {confirmation.cli_login?.access && (
+                                                <KVRow k="Access">
+                                                    {confirmation.cli_login.access.kind === 'full'
+                                                        ? 'Full access: everything you can do in Rise'
+                                                        : describeAccess(confirmation.cli_login.access)}
+                                                </KVRow>
+                                            )}
+                                        </KV>
+                                        <Alert tone="warn" icon="info">
+                                            Only confirm if this code matches the one in the terminal you or your agent just
+                                            started. The CLI can deploy with the access above.
+                                        </Alert>
+                                    </>
+                                )}
+                                {(action.kind === 'create_service_account' || action.kind === 'update_service_account') && (
+                                    <>
+                                        <KV>
+                                            <KVRow k="Project">{action.project}</KVRow>
+                                            {action.kind === 'update_service_account' && (
+                                                <KVRow k="Service account"><span className="mono">{action.service_account}</span></KVRow>
+                                            )}
+                                            {action.issuer_url !== undefined && (
+                                                <KVRow k="Token issuer"><span className="mono">{action.issuer_url}</span></KVRow>
+                                            )}
+                                            {action.claims !== undefined && (
+                                                <KVRow k="Required claims">
+                                                    <span className="mono">
+                                                        {Object.entries(action.claims).map(([k, v]) => `${k} = ${v}`).join(', ')}
+                                                    </span>
+                                                </KVRow>
+                                            )}
+                                            {action.allowed_environments !== undefined && (
+                                                <KVRow k="Environments">
+                                                    {action.allowed_environments.length > 0 ? action.allowed_environments.join(', ') : 'all'}
+                                                </KVRow>
+                                            )}
+                                        </KV>
+                                        <Alert tone="warn" icon="info">
+                                            Anyone who can get a token from this issuer with these claims can deploy
+                                            code to the project, and that code can read its secrets. Only confirm if you
+                                            recognize the issuer and the claims.
+                                        </Alert>
+                                    </>
+                                )}
+                                {problem && action.kind === 'cli_login' && <Alert tone="err" icon="info">{problem}</Alert>}
+                                <ApprovalButtons
+                                    approveLabel={destructive ? 'Delete' : 'Confirm'}
+                                    danger={destructive}
+                                    busy={busy}
+                                    disabled={problem !== null}
+                                    onApprove={() => decide(confirmation, true)}
+                                    onDeny={() => decide(confirmation, false)}
+                                />
+                            </div>
+                        </PanelBody>
+                    </>
+                );
+            })()}
 
-                {phase.kind === 'done' && (
-                    <PanelBody>
-                        <Alert tone={phase.tone} icon={phase.tone === 'err' ? 'info' : 'check'}>{phase.message}</Alert>
-                    </PanelBody>
-                )}
+            {phase.kind === 'done' && (
+                <ApprovalNotice tone={phase.tone} icon={phase.tone === 'err' ? 'info' : 'check'}>
+                    {phase.message}
+                </ApprovalNotice>
+            )}
 
-                {phase.kind === 'error' && (
-                    <PanelBody>
-                        <Alert tone="err" icon="info">{phase.message}</Alert>
-                    </PanelBody>
-                )}
-            </Panel>
-        </section>
+            {phase.kind === 'error' && <ApprovalNotice>{phase.message}</ApprovalNotice>}
+        </ApprovalPage>
     );
 }

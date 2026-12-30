@@ -2,26 +2,21 @@
 //! variables and generated secrets, service accounts, domains, and operating
 //! existing deployments. Deploying new code is not among them.
 
-use super::{deployment_path, principal, respond, RiseMcp};
+use super::{deployment_path, DeploymentArgs, RiseMcp, Structured};
 use crate::db::connector_grants;
 use crate::server::auth::session_scope::compile_grant;
 use crate::server::connector::auth::ConnectorPrincipal;
-use crate::server::connector::dispatch::{env_var_path, query, segment, ApiError};
+use crate::server::connector::dispatch::{
+    compact, env_var_path, project_path, query, segment, ApiError,
+};
 use crate::server::env_vars::generate::SecretFormat;
 use axum::http::{Method, StatusCode};
 use rise_backend_auth::session_scope::{AccessRequest, Grant, Preset};
-use rmcp::handler::server::tool::Extension;
 use rmcp::handler::server::wrapper::Parameters;
-use rmcp::model::CallToolResult;
 use rmcp::schemars::{self, JsonSchema};
-use rmcp::{tool, tool_router, ErrorData};
+use rmcp::{tool, tool_router};
 use serde::Deserialize;
-use serde_json::{json, Map, Value};
-
-type Parts = axum::http::request::Parts;
-
-/// How often a grant's ceiling update is retried when another update raced it.
-const GRANT_UPDATE_ATTEMPTS: usize = 3;
+use serde_json::{json, Value};
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct CreateProjectArgs {
@@ -132,38 +127,11 @@ pub struct DomainArgs {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
-pub struct StopDeploymentArgs {
-    /// Project name.
-    pub project: String,
-    /// Deployment ID, as listed by `list_deployments`.
-    pub deployment_id: String,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
 pub struct StopGroupArgs {
     /// Project name.
     pub project: String,
     /// Deployment group, e.g. `default` or `pr-123`.
     pub group: String,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct RollbackArgs {
-    /// Project name.
-    pub project: String,
-    /// The earlier deployment to restore. It must have been healthy before,
-    /// in the environment it is restored to.
-    pub deployment_id: String,
-}
-
-/// `body` with `None` fields left out.
-fn compact(pairs: &[(&str, Option<Value>)]) -> Value {
-    Value::Object(
-        pairs
-            .iter()
-            .filter_map(|(k, v)| v.clone().map(|v| (k.to_string(), v)))
-            .collect::<Map<_, _>>(),
-    )
 }
 
 #[tool_router(router = write_router, vis = "pub(super)")]
@@ -181,11 +149,12 @@ impl RiseMcp {
     )]
     async fn create_project(
         &self,
-        Extension(parts): Extension<Parts>,
+        principal: ConnectorPrincipal,
         Parameters(args): Parameters<CreateProjectArgs>,
-    ) -> Result<CallToolResult, ErrorData> {
-        let principal = principal(&parts)?;
-        respond(self.create_project_inner(&principal, args).await)
+    ) -> Result<Structured, ApiError> {
+        self.create_project_inner(&principal, args)
+            .await
+            .map(Structured)
     }
 
     #[tool(
@@ -199,35 +168,25 @@ impl RiseMcp {
     )]
     async fn update_project(
         &self,
-        Extension(parts): Extension<Parts>,
+        principal: ConnectorPrincipal,
         Parameters(args): Parameters<UpdateProjectArgs>,
-    ) -> Result<CallToolResult, ErrorData> {
-        let principal = principal(&parts)?;
-        respond(
-            async {
-                let project = segment("project", &args.project)?;
-                let source_url = args.source_url.map(|url| {
-                    if url.is_empty() {
-                        Value::Null
-                    } else {
-                        json!(url)
-                    }
-                });
-                let body = compact(&[
-                    ("access_class", args.access_class.map(Value::from)),
-                    ("source_url", source_url),
-                ]);
-                self.dispatcher
-                    .call(
-                        &principal,
-                        Method::PUT,
-                        &format!("/projects/{project}"),
-                        Some(body),
-                    )
-                    .await
+    ) -> Result<Structured, ApiError> {
+        let base = project_path(&args.project, "")?;
+        let source_url = args.source_url.map(|url| {
+            if url.is_empty() {
+                Value::Null
+            } else {
+                json!(url)
             }
-            .await,
-        )
+        });
+        let body = compact(&[
+            ("access_class", args.access_class.map(Value::from)),
+            ("source_url", source_url),
+        ]);
+        self.dispatcher
+            .call(&principal, Method::PUT, &base, Some(body))
+            .await
+            .map(Structured)
     }
 
     #[tool(
@@ -241,33 +200,28 @@ impl RiseMcp {
     )]
     async fn create_environment(
         &self,
-        Extension(parts): Extension<Parts>,
+        principal: ConnectorPrincipal,
         Parameters(args): Parameters<EnvironmentArgs>,
-    ) -> Result<CallToolResult, ErrorData> {
-        let principal = principal(&parts)?;
-        respond(
-            async {
-                let project = segment("project", &args.project)?;
-                let body = compact(&[
-                    ("name", Some(json!(args.environment))),
-                    ("is_production", args.is_production.map(Value::from)),
-                    ("color", args.color.map(Value::from)),
-                    (
-                        "primary_deployment_group",
-                        args.primary_deployment_group.map(Value::from),
-                    ),
-                ]);
-                self.dispatcher
-                    .call(
-                        &principal,
-                        Method::POST,
-                        &format!("/projects/{project}/environments"),
-                        Some(body),
-                    )
-                    .await
-            }
-            .await,
-        )
+    ) -> Result<Structured, ApiError> {
+        let base = project_path(&args.project, "")?;
+        let body = compact(&[
+            ("name", Some(json!(args.environment))),
+            ("is_production", args.is_production.map(Value::from)),
+            ("color", args.color.map(Value::from)),
+            (
+                "primary_deployment_group",
+                args.primary_deployment_group.map(Value::from),
+            ),
+        ]);
+        self.dispatcher
+            .call(
+                &principal,
+                Method::POST,
+                &format!("{base}/environments"),
+                Some(body),
+            )
+            .await
+            .map(Structured)
     }
 
     #[tool(
@@ -281,33 +235,28 @@ impl RiseMcp {
     )]
     async fn update_environment(
         &self,
-        Extension(parts): Extension<Parts>,
+        principal: ConnectorPrincipal,
         Parameters(args): Parameters<EnvironmentArgs>,
-    ) -> Result<CallToolResult, ErrorData> {
-        let principal = principal(&parts)?;
-        respond(
-            async {
-                let project = segment("project", &args.project)?;
-                let environment = segment("environment", &args.environment)?;
-                let body = compact(&[
-                    ("is_production", args.is_production.map(Value::from)),
-                    ("color", args.color.map(Value::from)),
-                    (
-                        "primary_deployment_group",
-                        args.primary_deployment_group.map(Value::from),
-                    ),
-                ]);
-                self.dispatcher
-                    .call(
-                        &principal,
-                        Method::PATCH,
-                        &format!("/projects/{project}/environments/{environment}"),
-                        Some(body),
-                    )
-                    .await
-            }
-            .await,
-        )
+    ) -> Result<Structured, ApiError> {
+        let base = project_path(&args.project, "")?;
+        let environment = segment("environment", &args.environment)?;
+        let body = compact(&[
+            ("is_production", args.is_production.map(Value::from)),
+            ("color", args.color.map(Value::from)),
+            (
+                "primary_deployment_group",
+                args.primary_deployment_group.map(Value::from),
+            ),
+        ]);
+        self.dispatcher
+            .call(
+                &principal,
+                Method::PATCH,
+                &format!("{base}/environments/{environment}"),
+                Some(body),
+            )
+            .await
+            .map(Structured)
     }
 
     #[tool(
@@ -323,24 +272,19 @@ impl RiseMcp {
     )]
     async fn set_env_var(
         &self,
-        Extension(parts): Extension<Parts>,
+        principal: ConnectorPrincipal,
         Parameters(args): Parameters<SetEnvVarArgs>,
-    ) -> Result<CallToolResult, ErrorData> {
-        let principal = principal(&parts)?;
-        respond(
-            async {
-                let path = env_var_path(&args.project, &args.key, "", args.environment.as_deref())?;
-                self.dispatcher
-                    .call(
-                        &principal,
-                        Method::PUT,
-                        &path,
-                        Some(json!({"value": args.value, "is_secret": args.secret})),
-                    )
-                    .await
-            }
-            .await,
-        )
+    ) -> Result<Structured, ApiError> {
+        let path = env_var_path(&args.project, &args.key, "", args.environment.as_deref())?;
+        self.dispatcher
+            .call(
+                &principal,
+                Method::PUT,
+                &path,
+                Some(json!({"value": args.value, "is_secret": args.secret})),
+            )
+            .await
+            .map(Structured)
     }
 
     #[tool(
@@ -355,20 +299,15 @@ impl RiseMcp {
     )]
     async fn delete_env_var(
         &self,
-        Extension(parts): Extension<Parts>,
+        principal: ConnectorPrincipal,
         Parameters(args): Parameters<EnvVarArgs>,
-    ) -> Result<CallToolResult, ErrorData> {
-        let principal = principal(&parts)?;
-        respond(
-            async {
-                let path = env_var_path(&args.project, &args.key, "", args.environment.as_deref())?;
-                self.dispatcher
-                    .call(&principal, Method::DELETE, &path, None::<()>)
-                    .await
-                    .map(|_| json!({"deleted": args.key}))
-            }
-            .await,
-        )
+    ) -> Result<Structured, ApiError> {
+        let path = env_var_path(&args.project, &args.key, "", args.environment.as_deref())?;
+        self.dispatcher
+            .call(&principal, Method::DELETE, &path, None::<()>)
+            .await
+            .map(|_| json!({"deleted": args.key}))
+            .map(Structured)
     }
 
     #[tool(
@@ -385,30 +324,25 @@ impl RiseMcp {
     )]
     async fn generate_secret(
         &self,
-        Extension(parts): Extension<Parts>,
+        principal: ConnectorPrincipal,
         Parameters(args): Parameters<GenerateSecretArgs>,
-    ) -> Result<CallToolResult, ErrorData> {
-        let principal = principal(&parts)?;
-        respond(
-            async {
-                let format = args.format.unwrap_or_default();
-                let path = env_var_path(
-                    &args.project,
-                    &args.key,
-                    "/generate",
-                    args.environment.as_deref(),
-                )?;
-                self.dispatcher
-                    .call(
-                        &principal,
-                        Method::POST,
-                        &path,
-                        Some(json!({"format": format, "overwrite": args.overwrite})),
-                    )
-                    .await
-            }
-            .await,
-        )
+    ) -> Result<Structured, ApiError> {
+        let format = args.format.unwrap_or_default();
+        let path = env_var_path(
+            &args.project,
+            &args.key,
+            "/generate",
+            args.environment.as_deref(),
+        )?;
+        self.dispatcher
+            .call(
+                &principal,
+                Method::POST,
+                &path,
+                Some(json!({"format": format, "overwrite": args.overwrite})),
+            )
+            .await
+            .map(Structured)
     }
 
     #[tool(
@@ -422,23 +356,18 @@ impl RiseMcp {
     )]
     async fn delete_service_account(
         &self,
-        Extension(parts): Extension<Parts>,
+        principal: ConnectorPrincipal,
         Parameters(args): Parameters<ServiceAccountArgs>,
-    ) -> Result<CallToolResult, ErrorData> {
-        let principal = principal(&parts)?;
-        respond(
-            async {
-                let path = self
-                    .dispatcher
-                    .service_account_path(&principal, &args.project, &args.service_account)
-                    .await?;
-                self.dispatcher
-                    .call(&principal, Method::DELETE, &path, None::<()>)
-                    .await
-                    .map(|_| json!({"deleted": args.service_account}))
-            }
-            .await,
-        )
+    ) -> Result<Structured, ApiError> {
+        let path = self
+            .dispatcher
+            .service_account_path(&principal, &args.project, &args.service_account)
+            .await?;
+        self.dispatcher
+            .call(&principal, Method::DELETE, &path, None::<()>)
+            .await
+            .map(|_| json!({"deleted": args.service_account}))
+            .map(Structured)
     }
 
     #[tool(
@@ -453,27 +382,22 @@ impl RiseMcp {
     )]
     async fn add_domain(
         &self,
-        Extension(parts): Extension<Parts>,
+        principal: ConnectorPrincipal,
         Parameters(args): Parameters<DomainArgs>,
-    ) -> Result<CallToolResult, ErrorData> {
-        let principal = principal(&parts)?;
-        respond(
-            async {
-                let project = segment("project", &args.project)?;
-                self.dispatcher
-                    .call(
-                        &principal,
-                        Method::POST,
-                        &format!("/projects/{project}/domains"),
-                        Some(compact(&[
-                            ("domain", Some(json!(args.domain))),
-                            ("environment", args.environment.map(Value::from)),
-                        ])),
-                    )
-                    .await
-            }
-            .await,
-        )
+    ) -> Result<Structured, ApiError> {
+        let base = project_path(&args.project, "")?;
+        self.dispatcher
+            .call(
+                &principal,
+                Method::POST,
+                &format!("{base}/domains"),
+                Some(compact(&[
+                    ("domain", Some(json!(args.domain))),
+                    ("environment", args.environment.map(Value::from)),
+                ])),
+            )
+            .await
+            .map(Structured)
     }
 
     #[tool(
@@ -487,24 +411,18 @@ impl RiseMcp {
     )]
     async fn remove_domain(
         &self,
-        Extension(parts): Extension<Parts>,
+        principal: ConnectorPrincipal,
         Parameters(args): Parameters<DomainArgs>,
-    ) -> Result<CallToolResult, ErrorData> {
-        let principal = principal(&parts)?;
-        respond(
-            async {
-                let path = format!(
-                    "/projects/{}/domains/{}",
-                    segment("project", &args.project)?,
-                    segment("domain", &args.domain)?
-                );
-                self.dispatcher
-                    .call(&principal, Method::DELETE, &path, None::<()>)
-                    .await
-                    .map(|_| json!({"removed": args.domain}))
-            }
-            .await,
-        )
+    ) -> Result<Structured, ApiError> {
+        let path = project_path(
+            &args.project,
+            &format!("/domains/{}", segment("domain", &args.domain)?),
+        )?;
+        self.dispatcher
+            .call(&principal, Method::DELETE, &path, None::<()>)
+            .await
+            .map(|_| json!({"removed": args.domain}))
+            .map(Structured)
     }
 
     #[tool(
@@ -518,22 +436,17 @@ impl RiseMcp {
     )]
     async fn stop_deployment(
         &self,
-        Extension(parts): Extension<Parts>,
-        Parameters(args): Parameters<StopDeploymentArgs>,
-    ) -> Result<CallToolResult, ErrorData> {
-        let principal = principal(&parts)?;
-        respond(
-            async {
-                let path = format!(
-                    "{}/stop",
-                    deployment_path(&args.project, &args.deployment_id)?
-                );
-                self.dispatcher
-                    .call(&principal, Method::POST, &path, None::<()>)
-                    .await
-            }
-            .await,
-        )
+        principal: ConnectorPrincipal,
+        Parameters(args): Parameters<DeploymentArgs>,
+    ) -> Result<Structured, ApiError> {
+        let path = format!(
+            "{}/stop",
+            deployment_path(&args.project, &args.deployment_id)?
+        );
+        self.dispatcher
+            .call(&principal, Method::POST, &path, None::<()>)
+            .await
+            .map(Structured)
     }
 
     #[tool(
@@ -547,23 +460,15 @@ impl RiseMcp {
     )]
     async fn stop_deployment_group(
         &self,
-        Extension(parts): Extension<Parts>,
+        principal: ConnectorPrincipal,
         Parameters(args): Parameters<StopGroupArgs>,
-    ) -> Result<CallToolResult, ErrorData> {
-        let principal = principal(&parts)?;
-        respond(
-            async {
-                let path = format!(
-                    "/projects/{}/deployments/stop{}",
-                    segment("project", &args.project)?,
-                    query(&[("group", Some(args.group.as_str()))])
-                );
-                self.dispatcher
-                    .call(&principal, Method::POST, &path, None::<()>)
-                    .await
-            }
-            .await,
-        )
+    ) -> Result<Structured, ApiError> {
+        let group = query(&[("group", Some(args.group.as_str()))]);
+        let path = project_path(&args.project, &format!("/deployments/stop{group}"))?;
+        self.dispatcher
+            .call(&principal, Method::POST, &path, None::<()>)
+            .await
+            .map(Structured)
     }
 
     #[tool(
@@ -579,38 +484,33 @@ impl RiseMcp {
     )]
     async fn rollback_deployment(
         &self,
-        Extension(parts): Extension<Parts>,
-        Parameters(args): Parameters<RollbackArgs>,
-    ) -> Result<CallToolResult, ErrorData> {
-        let principal = principal(&parts)?;
-        respond(
-            async {
-                let source = self
-                    .dispatcher
-                    .get(
-                        &principal,
-                        &deployment_path(&args.project, &args.deployment_id)?,
-                    )
-                    .await?;
-                // Restore into the source's own environment and group: anything
-                // else would be a promotion, which needs `deploy`.
-                self.dispatcher
-                    .call(
-                        &principal,
-                        Method::POST,
-                        "/deployments",
-                        Some(compact(&[
-                            ("project", Some(json!(args.project))),
-                            ("from_deployment", Some(json!(args.deployment_id))),
-                            ("use_source_env_vars", Some(json!(true))),
-                            ("environment", source.get("environment").cloned()),
-                            ("group", source.get("deployment_group").cloned()),
-                        ])),
-                    )
-                    .await
-            }
-            .await,
-        )
+        principal: ConnectorPrincipal,
+        Parameters(args): Parameters<DeploymentArgs>,
+    ) -> Result<Structured, ApiError> {
+        let source = self
+            .dispatcher
+            .get(
+                &principal,
+                &deployment_path(&args.project, &args.deployment_id)?,
+            )
+            .await?;
+        // Restore into the source's own environment and group: anything
+        // else would be a promotion, which needs `deploy`.
+        self.dispatcher
+            .call(
+                &principal,
+                Method::POST,
+                "/deployments",
+                Some(compact(&[
+                    ("project", Some(json!(args.project))),
+                    ("from_deployment", Some(json!(args.deployment_id))),
+                    ("use_source_env_vars", Some(json!(true))),
+                    ("environment", source.get("environment").cloned()),
+                    ("group", source.get("deployment_group").cloned()),
+                ])),
+            )
+            .await
+            .map(Structured)
     }
 }
 
@@ -696,7 +596,7 @@ impl RiseMcp {
             .grant
             .create_projects
             .as_deref()
-            .and_then(|name| serde_json::from_value(json!(name)).ok())
+            .and_then(Preset::from_name)
             .ok_or_else(|| ApiError::invalid("This connection may not create projects"))?;
         let request = AccessRequest::Restricted {
             grants: vec![Grant {
@@ -709,34 +609,10 @@ impl RiseMcp {
         let added = compile_grant(&self.state, &live.user, &request)
             .await?
             .unwrap_or_default();
-        for _ in 0..GRANT_UPDATE_ATTEMPTS {
-            let grant = connector_grants::find(&self.state.db_pool, live.grant.id)
-                .await
-                .map_err(ApiError::internal)?
-                .ok_or_else(|| {
-                    ApiError::new(StatusCode::UNAUTHORIZED, "The connection was revoked")
-                })?;
-            let Some(expected) = grant.authorization_details else {
-                return Ok(());
-            };
-            let mut details = expected.as_array().cloned().unwrap_or_default();
-            details.extend(added.iter().cloned());
-            if connector_grants::replace_details_if_unchanged(
-                &self.state.db_pool,
-                grant.id,
-                &expected,
-                &Value::Array(details),
-            )
+        connector_grants::extend_details(&self.state.db_pool, live.grant.id, &json!(added))
             .await
-            .map_err(ApiError::internal)?
-            {
-                self.state.connector.grants.invalidate(grant.id).await;
-                return Ok(());
-            }
-        }
-        Err(ApiError::new(
-            StatusCode::CONFLICT,
-            "the connection's access changed concurrently",
-        ))
+            .map_err(ApiError::internal)?;
+        self.state.connector.grants.invalidate(live.grant.id).await;
+        Ok(())
     }
 }

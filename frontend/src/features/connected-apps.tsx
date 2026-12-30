@@ -2,19 +2,8 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { Alert, Button, ConfirmDialog, Empty, Panel, PanelBody, PanelHead, Pill } from '../components/r-ui';
 import { errorText, isApiError } from '../lib/api-error';
 import { ConnectorGrant, listConnectorGrants, revokeConnectorGrant } from '../lib/connector-api';
-import type { AccessRequest } from './device-access-editor';
-
-function describeAccess(access: AccessRequest): string {
-    if (access.kind === 'full') return 'Every project you can manage';
-    if (access.grants.length === 0) return 'Only projects it creates';
-    return access.grants
-        .map((grant) => {
-            const target = grant.environment ? `${grant.project}/${grant.environment}` : grant.project;
-            const what = grant.preset ?? grant.permissions?.join(', ') ?? '';
-            return what ? `${target} (${what})` : target;
-        })
-        .join(' · ');
-}
+import { formatDate, formatRelativeTimeRounded } from '../lib/utils';
+import { describeAccess } from './device-access-editor';
 
 /** Apps connected to Rise through the MCP connector, each revocable (ADR-0007 §5). */
 export function ConnectedApps() {
@@ -80,8 +69,14 @@ export function ConnectedApps() {
                                         {grant.cli_login && ` · CLI logins (${grant.cli_login})`}
                                     </div>
                                     <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-                                        Last used {new Date(grant.last_used_at).toLocaleString()} · expires{' '}
-                                        {new Date(grant.expires_at).toLocaleDateString()}
+                                        Last used{' '}
+                                        <time dateTime={grant.last_used_at} title={formatDate(grant.last_used_at)}>
+                                            {formatRelativeTimeRounded(grant.last_used_at)}
+                                        </time>{' '}
+                                        · expires{' '}
+                                        <time dateTime={grant.expires_at} title={formatDate(grant.expires_at)}>
+                                            {formatRelativeTimeRounded(grant.expires_at)}
+                                        </time>
                                     </div>
                                 </div>
                                 <Button size="sm" onClick={() => setRevoking(grant)}>

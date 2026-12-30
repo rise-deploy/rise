@@ -4,9 +4,8 @@ title: "ADR-0007: MCP Connector"
 
 ## Status
 
-**Implemented.** Date: 2026-11-09. Phases 1–3 are implemented; see
-[Implementation notes](#implementation-notes) for where the implementation
-differs from the text below.
+**Implemented.** Date: 2026-11-09. Phases 1–3 are implemented. The e2e
+scenario named under [Phasing](#phasing) has not been written yet.
 
 Builds on [ADR-0006](./0006-scoped-cli-sessions.md): the connector reuses its
 permission names, presets, ceiling format and typed-API choke point. It adds
@@ -155,14 +154,26 @@ Expires after 30 days without use   [Approve]  [Deny]
 
 Approval creates a **grant**, a row in a new `connector_grants` table:
 
-| Field | Meaning |
+| Column | Meaning |
 |---|---|
-| `id`, `client_id`, client display snapshot | Which client was authorized |
-| `user_uid`, `identity_uid` | The `(User, UserIdentity)` that approved, as in ADR-0006 device approval |
-| `access` | The compiled `authorization_details` ceiling (ADR-0006 §1–§4), or full |
-| `create_projects` | Off, or the preset the connector gets on projects it creates |
-| `cli_login` | Off, or the most a CLI login it approves may hold (a ceiling, §7) |
-| `created_at`, `last_used_at`, `idle_expiry`, `absolute_expiry`, `revoked_at` | Lifetime |
+| `id`; `client_id`, `client_name`, `client_verified`, `client_host` | The grant, and the client as the consent page showed it |
+| `user_id`, `subject`, `rise_uid`, `identity_uid` | The `(User, UserIdentity)` that approved, as in ADR-0006 device approval. The grant ends when either is no longer live |
+| `authorization_details` | The approved ceiling (ADR-0006 §1–§4); `NULL` is full access |
+| `create_projects` | The preset the connector gets on projects it creates; `NULL` means it may not create projects |
+| `cli_login` | The most a CLI login it approves may hold (a ceiling, §7); `NULL` means it may not approve them |
+| `created_at`, `last_used_at`, `absolute_expires_at` | Lifetime. The idle expiry is computed from `last_used_at` (§6) |
+
+Revoking a grant deletes its row, and with it the grant's refresh tokens and
+pending confirmations. Three more tables carry the flow around a grant;
+authorization codes and refresh tokens are stored only as SHA-256 hashes:
+
+- `connector_authorization_requests`: a pending `/oauth/authorize` request
+  and, once approved, its single-use code and the grant that redeeming the
+  code creates. Denying deletes the request.
+- `connector_refresh_tokens`: a grant's refresh tokens (§6).
+- `connector_confirmations`: actions waiting for the user (§7, §8), each an
+  action payload tagged with its kind, a status and an outcome the agent may
+  read.
 
 The connector's MCP request carries no ADR-0006 permission request, because
 MCP has no way to send one. The page starts with an empty restricted grant, or
@@ -276,10 +287,18 @@ grant's ceiling. Like CLI sessions, connector principals:
   touch migrate;
 - are never valid ingress sessions for deployed apps.
 
-Install-wide operations stay unavailable, except project creation (§4.1). They
-include teams, `/encrypt`, user lookup and the admin surface. A *full-access*
-grant still can't reach the admin surface: the connector scope is refused
-there the same way it is on device approval.
+Connectors never deploy or read values, even on a full grant:
+`(create, Deployment)`, `(update, Deployment, status)`,
+`(create, Deployment, registryCredentials)` and
+`(get, EnvironmentVariable, value)` are refused for every connector scope, and
+the consent page hides `deploy`, `secrets` and the presets that carry them.
+
+Install-wide routes stay unavailable, including `/encrypt`, user lookup and
+the admin surface. The exceptions are `POST /projects` and `GET /teams` (to
+pick an owner), for a grant that may create projects (§4.1); only the user and
+their teams can own a project it creates. A *full-access* grant still can't
+reach the admin surface: the connector scope is refused there the same way it
+is on device approval.
 
 ### 6. Tokens
 
@@ -337,6 +356,11 @@ A user may let a connector **approve a `rise login --device`** for them
    `(User, UserIdentity)`. The CLI's next poll receives a session, exactly as
    if the user had approved on `/device`.
 
+The CLI session holds the login's own request, which must fit the `cli_login`
+ceiling and, for a restricted grant, the grant's projects. A login that asks
+for full access gets the ceiling preset on the grant's projects; under a full
+grant with a preset ceiling it has to ask for a scope.
+
 The model only ever sees the user code. A user code is useless without the
 device code, which stays in the CLI process.
 
@@ -350,11 +374,20 @@ human confirmation that goes to the user directly, not through the model:
   open a Rise confirmation page (`/connect/confirm/<id>`). It shows the
   requested access and the device authorization's origin: source IP, the
   CLI's user agent, and how long ago it started. The user confirms there in
-  their own browser session.
-- **Other clients:** the tool result contains the same link and tells the
-  agent to give it to the user. The tool then reports `pending`, and
-  `get_confirmation_status` polls. This is the existing `/device` approval page,
-  pre-filled.
+  their own browser session. On protocol 2026-07-28 this is a multi
+  round-trip request: the call answers `input_required` with the page and the
+  confirmation id as `requestState`, and the client's retry waits up to 30 s
+  for the decision. The id is only a handle: the retry must come from the same
+  grant and describe the same action.
+- **Other clients:** the tool result contains the same link and the id, and
+  tells the agent to give the link to the user. `get_confirmation_status`
+  then reports `pending`, `confirmed`, `failed`, `denied` or `expired`.
+
+Form-mode elicitation is never used: it would let the client that holds the
+token confirm for the user. Confirmation pages expire after 15 minutes. The
+confirmed action runs through the typed API as the connector, so the grant's
+ceiling still bounds it. The same pages confirm every action below that a
+connector may not take alone.
 
 So consent-time authorization (the user allowed it once) is paired with
 per-use confirmation (one click instead of re-entering the code). An
@@ -396,6 +429,9 @@ false` refuses an existing key, so a retry can't silently rotate a secret
 under a running app. Rotating is `overwrite: true`, which the tool annotates as
 destructive.
 
+It is a typed route, `POST /projects/{p}/env/{key}/generate`
+(`(update, EnvironmentVariable)`), usable by any session.
+
 **`request_secret`** is for values only the user has, such as a third-party
 API key. It opens (URL-mode elicitation, or a link, as in §7) a Rise page
 where the signed-in user pastes the value. The browser submits it to Rise
@@ -418,23 +454,31 @@ The first set covers what an agent needs to prepare an app for its first
 `destructiveHint`, `idempotentHint`) and the ADR-0006 permission it needs. The
 check itself happens in the typed API (§5).
 
-| Group | Tools | Needs |
+Every group's reads need `view`; the table lists what changes need.
+
+| Group | Example tools | Changes need |
 |---|---|---|
-| Session | `whoami` (user, grant's access and capabilities) | — |
-| Projects | `list_projects`, `get_project`, `create_project`, `update_project`, `delete_project` | `view`; §4.1; `project-admin` |
-| Teams | `list_teams` (to pick an owner) | — (create projects) |
-| Environments | `list_environments`, `create_environment`, `update_environment`, `delete_environment` | `view`; `configure` |
-| Env vars | `list_env_vars` (secret values masked), `set_env_var`, `delete_env_var`, `generate_secret`, `request_secret` | `view`; `env-vars` |
-| Service accounts | `list_service_accounts`, `create_service_account`, `update_service_account`, `delete_service_account` | `view`; `service-accounts` (create and update confirmed, see notes) |
-| Domains | `list_domains`, `add_domain`, `remove_domain` | `view`; `configure` |
-| Deployments | `list_deployments`, `get_deployment`, `get_deployment_logs`, `stop_deployment`, `stop_deployment_group`, `rollback_deployment` | `view`; `logs`; `operate` (§4.2; stopping a group is project-wide) |
-| CLI | `approve_cli_login`, `get_confirmation_status` | `cli_login` (§7) |
+| Session | `whoami` | — |
+| Projects | `create_project`, `delete_project` | Creating: the grant's `create_projects` (§4.1), which also lists teams to pick an owner. Deleting: `project-admin`, confirmed |
+| Environments and domains | `create_environment`, `add_domain` | `configure`; deleting an environment is confirmed |
+| Env vars | `set_env_var`, `generate_secret`, `request_secret` | `env-vars` (§8); secret values are masked in listings |
+| Service accounts | `create_service_account` | `service-accounts`; creating and changing one is confirmed |
+| Deployments | `get_deployment_logs`, `rollback_deployment` | `logs` to read logs; `operate` to stop and roll back (§4.2) |
+| CLI hand-off | `approve_cli_login`, `get_confirmation_status` | The grant's `cli_login` (§7) |
 
 Tools take names, not UUIDs, as the CLI does. `create_project` returns the
 `rise.toml` that `rise project create` would write, so the agent can put it in
-the repository. `delete_project` and `delete_environment` require
-confirmation the same way §7 does. An agent should not delete an app on one
-tool call, and destructive annotations are only advisory.
+the repository. Deleting a project or environment requires confirmation the
+same way §7 does. An agent should not delete an app on one tool call, and
+destructive annotations are only advisory.
+
+Creating or changing a service account is confirmed too. Trusting an OIDC
+issuer and claims lets whoever holds such tokens deploy, and deployed code
+reads the project's secrets, so a connector that could do it alone could
+deploy after all. `(create, ServiceAccount)` and `(update, ServiceAccount)`
+are refused for a connector except when Rise carries out a confirmation the
+user approved (an in-process marker the wire can't set); the page shows the
+issuer and claims. Listing and deleting need no confirmation.
 
 Not included: deploying new code and anything that needs a build; promoting
 a deployment to another environment (that is `deploy`, §4.2); extensions (their specs carry encrypted
@@ -498,59 +542,6 @@ per-backend gaps, and the feature matrix in
 Every phase ships an e2e scenario that runs a real MCP client through
 authorization (PKCE, refresh, rotation and reuse, revocation) against the
 harness backend.
-
-## Implementation notes
-
-Where the implementation (`src/server/connector/`, the `/connect` pages in
-`frontend/`) refines or departs from the decision above:
-
-- **Confirmations are a `/connect/confirm/<id>` page.** Tools that need a
-  human confirmation (§7, §8, `delete_*`) record one and point the user at its
-  page. A client on protocol 2026-07-28 that declares URL-mode elicitation
-  gets it as a multi round-trip request: the call answers `input_required`
-  with the page and the confirmation id as `requestState`; the client opens
-  the page and retries; the retry records a decline, or waits up to 30 s for
-  the user's decision and returns the outcome. The id is only a handle: the
-  retry must come from the same grant and describe the same action. Other
-  clients, and a retry that is still undecided, get the link and the id;
-  `get_confirmation_status` reports `pending`, `confirmed`, `failed`, `denied`
-  or `expired`. Form-mode elicitation is never used: it would let the client
-  that holds the token confirm for the user. Pages expire after 15 minutes. The confirmation is carried out through the typed API as
-  the connector, so the grant's ceiling still bounds it.
-- **Connectors never deploy or read values, even on a full grant.**
-  `(create, Deployment)`, `(update, Deployment, status)`,
-  `(create, Deployment, registryCredentials)` and
-  `(get, EnvironmentVariable, value)` are refused for every connector scope.
-  The consent page hides `deploy` and `secrets` and the presets with them.
-- **Service-account writes are confirmed.** Trusting an OIDC issuer and
-  claims lets whoever holds such tokens deploy, and deployed code reads the
-  project's secrets, so a connector that could create or change a service
-  account on its own could deploy after all. `(create, ServiceAccount)` and
-  `(update, ServiceAccount)` are refused for a connector except when Rise
-  carries out a confirmation the user approved in the browser (an in-process
-  marker the wire can't set); the confirmation page shows the issuer and
-  claims. Listing and deleting need no confirmation.
-- **Confirmation states.** Confirming claims the action as `executing`;
-  `confirmed` is recorded only once it succeeded, `failed` with the reason
-  otherwise.
-- **Install-wide routes.** A connector reaches no full-access route except
-  `POST /projects`, and `GET /teams` to pick an owner, when it may create
-  projects. Only the user and their teams can own a project it creates.
-- **CLI login ceiling.** The approved CLI session holds the device login's own
-  request, which must fit the grant's `cli_login` ceiling and, for a
-  restricted grant, its projects. A login that asked for full access gets the
-  ceiling preset on the grant's projects; with a full grant and a preset
-  ceiling it has to ask for a scope. Its session carries `rise_grant` and is
-  valid only while the grant is live.
-- **Server-generated secrets** are a typed route,
-  `POST /projects/{p}/env/{key}/generate` (`(update, EnvironmentVariable)`),
-  usable by any session, not a connector-only path.
-- **Tests.** The flow is covered by in-process integration tests over the real
-  router (`src/server/connector/tests.rs`): discovery, registration, consent,
-  PKCE, single-use codes, refresh rotation and reuse, tool calls within and
-  outside a grant, project creation growing the grant, generated and entered
-  secrets, confirmations, and CLI hand-off ending with the grant. The e2e
-  scenario named under Phasing has not been written yet.
 
 ## Alternatives considered
 

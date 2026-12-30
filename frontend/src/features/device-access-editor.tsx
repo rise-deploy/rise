@@ -82,6 +82,19 @@ export function rowsFromRequest(access: AccessRequest): GrantRow[] {
     }));
 }
 
+/** A one-line summary of an access request, e.g. `web/prod (develop) · api (read)`. */
+export function describeAccess(access: AccessRequest): string {
+    if (access.kind === 'full') return 'Every project you can manage';
+    if (access.grants.length === 0) return 'Only projects it creates';
+    return access.grants
+        .map((grant) => {
+            const target = grant.environment ? `${grant.project}/${grant.environment}` : grant.project;
+            const what = grant.preset ?? grant.permissions?.join(', ') ?? '';
+            return what ? `${target} (${what})` : target;
+        })
+        .join(' · ');
+}
+
 export function requestFromRows(full: boolean, rows: GrantRow[]): AccessRequest {
     if (full) return { kind: 'full' };
     return {

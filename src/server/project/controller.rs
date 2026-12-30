@@ -91,7 +91,7 @@ impl ProjectController {
         if n > 0 {
             debug!("Cleaned up {} expired connector authorization requests", n);
         }
-        let idle_cutoff = now - chrono::Duration::days(i64::from(mcp.grant_idle_expiry_days));
+        let idle_cutoff = now - mcp.grant_idle_expiry();
         let n = crate::db::connector_grants::delete_expired(pool, idle_cutoff).await?;
         if n > 0 {
             debug!("Cleaned up {} expired connector grants", n);

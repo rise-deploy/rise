@@ -35,17 +35,7 @@ pub async fn register(
     };
     let registration = match metadata.validate() {
         Ok(registration) => registration,
-        Err(message) => {
-            return OAuthError::new(
-                if message.contains("redirect") {
-                    "invalid_redirect_uri"
-                } else {
-                    "invalid_client_metadata"
-                },
-                message,
-            )
-            .into_response()
-        }
+        Err(e) => return OAuthError::new(e.code(), e.to_string()).into_response(),
     };
     let allowed = registration_allowed(&state.mcp_settings, &registration.redirect_uris);
     if !allowed {

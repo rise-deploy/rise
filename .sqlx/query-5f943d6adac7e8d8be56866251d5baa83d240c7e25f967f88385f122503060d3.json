@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        DELETE FROM connector_authorization_requests\n        WHERE id = $1 AND code_hash IS NULL AND expires_at > NOW()\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "5f943d6adac7e8d8be56866251d5baa83d240c7e25f967f88385f122503060d3"
+}

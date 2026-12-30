@@ -71,24 +71,8 @@ impl Harness {
 
     /// A JSON-RPC `tools/call` at `/mcp`.
     async fn call_tool(&self, token: &str, name: &str, arguments: Value) -> (StatusCode, Value) {
-        let request = Request::builder()
-            .method(Method::POST)
-            .uri("/mcp")
-            .header(header::HOST, "rise.example.com")
-            .header(header::AUTHORIZATION, format!("Bearer {token}"))
-            .header(header::CONTENT_TYPE, "application/json")
-            .header(header::ACCEPT, "application/json, text/event-stream")
-            .header("mcp-protocol-version", "2025-06-18")
-            .body(Body::from(
-                json!({
-                    "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-                    "params": {"name": name, "arguments": arguments}
-                })
-                .to_string(),
-            ))
-            .unwrap();
-        let (status, _, body) = self.send(request).await;
-        (status, body)
+        let params = json!({"name": name, "arguments": arguments});
+        self.tools_call(token, "2025-06-18", name, params).await
     }
 
     /// A `tools/call` in protocol 2026-07-28 from a client declaring
@@ -112,6 +96,16 @@ impl Harness {
         if let Value::Object(extra) = extra {
             params.as_object_mut().unwrap().extend(extra);
         }
+        self.tools_call(token, "2026-07-28", name, params).await
+    }
+
+    async fn tools_call(
+        &self,
+        token: &str,
+        protocol: &str,
+        name: &str,
+        params: Value,
+    ) -> (StatusCode, Value) {
         let request = Request::builder()
             .method(Method::POST)
             .uri("/mcp")
@@ -119,7 +113,7 @@ impl Harness {
             .header(header::AUTHORIZATION, format!("Bearer {token}"))
             .header(header::CONTENT_TYPE, "application/json")
             .header(header::ACCEPT, "application/json, text/event-stream")
-            .header("mcp-protocol-version", "2026-07-28")
+            .header("mcp-protocol-version", protocol)
             .header("mcp-method", "tools/call")
             .header("mcp-name", name)
             .body(Body::from(
@@ -192,12 +186,7 @@ async fn connect(harness: &Harness, decision: Value) -> Value {
         .encode(Sha256::digest(VERIFIER.as_bytes()));
     // A native client's loopback redirect may use another port.
     let redirect_uri = "http://127.0.0.1:5555/cb";
-    let authorize = format!(
-        "/oauth/authorize?response_type=code&client_id={client_id}&redirect_uri={}&state=xyz\
-         &code_challenge={challenge}&code_challenge_method=S256&resource={}",
-        url::form_urlencoded::byte_serialize(redirect_uri.as_bytes()).collect::<String>(),
-        url::form_urlencoded::byte_serialize(b"https://rise.example.com/mcp").collect::<String>(),
-    );
+    let authorize = authorize_url(&client_id, redirect_uri, Some(&challenge));
     let (status, headers, _) = harness.get(&authorize, &HeaderMap::new()).await;
     assert_eq!(status, StatusCode::SEE_OTHER);
     let location = headers[header::LOCATION].to_str().unwrap();
@@ -363,7 +352,7 @@ async fn a_restricted_connector_is_refused_outside_its_grant(pool: PgPool) {
         .call_tool(access_token, "list_teams", json!({}))
         .await;
     assert_eq!(body["result"]["isError"], json!(true), "{body}");
-    let message = body["result"]["content"][0]["text"].as_str().unwrap();
+    let message = tool_text(&body);
     assert!(message.contains("connector"), "{message}");
 }
 
@@ -409,7 +398,7 @@ async fn refresh_rotates_and_reuse_ends_the_grant(pool: PgPool) {
 }
 
 #[sqlx::test]
-async fn a_connector_may_not_be_granted_deploy(pool: PgPool) {
+async fn authorize_requires_pkce_and_a_registered_redirect(pool: PgPool) {
     let (harness, _fixture) = harness(pool).await;
     let (status, _, registration) = harness
         .post_json(
@@ -426,10 +415,7 @@ async fn a_connector_may_not_be_granted_deploy(pool: PgPool) {
     // Without PKCE the client is told so on its own redirect URI.
     let (_, headers, _) = harness
         .get(
-            &format!(
-                "/oauth/authorize?response_type=code&client_id={client_id}\
-                 &redirect_uri=https%3A%2F%2Fagent.example%2Fcb&resource=https%3A%2F%2Frise.example.com%2Fmcp"
-            ),
+            &authorize_url(client_id, "https://agent.example/cb", None),
             &HeaderMap::new(),
         )
         .await;
@@ -442,24 +428,32 @@ async fn a_connector_may_not_be_granted_deploy(pool: PgPool) {
     // An unregistered redirect is never followed.
     let (_, headers, _) = harness
         .get(
-            &format!(
-                "/oauth/authorize?response_type=code&client_id={client_id}\
-                 &redirect_uri=https%3A%2F%2Fevil.example%2Fcb&code_challenge={challenge}\
-                 &code_challenge_method=S256&resource=https%3A%2F%2Frise.example.com%2Fmcp"
-            ),
+            &authorize_url(client_id, "https://evil.example/cb", Some(&challenge)),
             &HeaderMap::new(),
         )
         .await;
     let location = headers[header::LOCATION].to_str().unwrap();
     assert_eq!(location, "/connect?error=unregistered_redirect");
+}
+
+#[sqlx::test]
+async fn a_connector_may_not_be_granted_deploy(pool: PgPool) {
+    let (harness, _fixture) = harness(pool).await;
+    let (status, _, registration) = harness
+        .post_json(
+            "/oauth/register",
+            &HeaderMap::new(),
+            json!({"redirect_uris": ["https://agent.example/cb"]}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let client_id = registration["client_id"].as_str().unwrap();
+    let challenge = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .encode(Sha256::digest(VERIFIER.as_bytes()));
 
     let (_, headers, _) = harness
         .get(
-            &format!(
-                "/oauth/authorize?response_type=code&client_id={client_id}\
-                 &redirect_uri=https%3A%2F%2Fagent.example%2Fcb&code_challenge={challenge}\
-                 &code_challenge_method=S256&resource=https%3A%2F%2Frise.example.com%2Fmcp"
-            ),
+            &authorize_url(client_id, "https://agent.example/cb", Some(&challenge)),
             &HeaderMap::new(),
         )
         .await;
@@ -473,6 +467,21 @@ async fn a_connector_may_not_be_granted_deploy(pool: PgPool) {
         )
         .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+/// `/oauth/authorize` for `client_id`, with PKCE when given a challenge.
+fn authorize_url(client_id: &str, redirect_uri: &str, challenge: Option<&str>) -> String {
+    let encode =
+        |value: &str| url::form_urlencoded::byte_serialize(value.as_bytes()).collect::<String>();
+    let pkce = challenge
+        .map(|challenge| format!("&code_challenge={challenge}&code_challenge_method=S256"))
+        .unwrap_or_default();
+    format!(
+        "/oauth/authorize?response_type=code&client_id={client_id}&redirect_uri={}&state=xyz\
+         {pkce}&resource={}",
+        encode(redirect_uri),
+        encode("https://rise.example.com/mcp"),
+    )
 }
 
 fn tool_text(body: &Value) -> String {

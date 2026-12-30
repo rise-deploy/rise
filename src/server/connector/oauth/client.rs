@@ -174,7 +174,9 @@ impl ClientResolver {
                 "its client_id is not the URL it was fetched from".into(),
             ));
         }
-        let registration = metadata.validate().map_err(document_error)?;
+        let registration = metadata
+            .validate()
+            .map_err(|e| document_error(e.to_string()))?;
         let client = ClientIdentity {
             client_id: client_id.to_string(),
             name: registration.client_name,
@@ -264,17 +266,36 @@ impl ValidRegistration {
     }
 }
 
+/// Why client metadata can't be used, as RFC 7591 §3.2.2 classifies it.
+#[derive(Debug, thiserror::Error)]
+pub enum MetadataError {
+    #[error("{0}")]
+    RedirectUri(String),
+    #[error("{0}")]
+    Metadata(String),
+}
+
+impl MetadataError {
+    /// The RFC 7591 error code.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::RedirectUri(_) => "invalid_redirect_uri",
+            Self::Metadata(_) => "invalid_client_metadata",
+        }
+    }
+}
+
 impl ClientMetadata {
     /// Check the metadata, returning what Rise keeps of it, or why it can't be
     /// used.
-    pub fn validate(self) -> Result<ValidRegistration, String> {
+    pub fn validate(self) -> Result<ValidRegistration, MetadataError> {
         match self.token_endpoint_auth_method.as_deref() {
             None | Some("none") => {}
             Some(other) => {
-                return Err(format!(
+                return Err(MetadataError::Metadata(format!(
                     "token_endpoint_auth_method '{other}' is not supported; Rise only serves \
                      public clients ('none')"
-                ))
+                )))
             }
         }
         if let Some(grant_types) = &self.grant_types {
@@ -283,53 +304,65 @@ impl ClientMetadata {
                     .iter()
                     .any(|g| g != "authorization_code" && g != "refresh_token")
             {
-                return Err(
+                return Err(MetadataError::Metadata(
                     "grant_types may only be 'authorization_code' and 'refresh_token'".into(),
-                );
+                ));
             }
         }
         if let Some(response_types) = &self.response_types {
             if response_types.iter().any(|r| r != "code") {
-                return Err("response_types may only be 'code'".into());
+                return Err(MetadataError::Metadata(
+                    "response_types may only be 'code'".into(),
+                ));
             }
         }
         if self.redirect_uris.is_empty() {
-            return Err("redirect_uris is required".into());
+            return Err(MetadataError::RedirectUri(
+                "redirect_uris is required".into(),
+            ));
         }
         if self.redirect_uris.len() > MAX_REDIRECT_URIS {
-            return Err(format!(
+            return Err(MetadataError::RedirectUri(format!(
                 "at most {MAX_REDIRECT_URIS} redirect_uris are allowed"
-            ));
+            )));
         }
         let parsed = self
             .redirect_uris
             .iter()
             .map(|uri| {
-                parse_redirect_uri(uri).ok_or_else(|| format!("redirect URI '{uri}' is not valid"))
+                parse_redirect_uri(uri).ok_or_else(|| {
+                    MetadataError::RedirectUri(format!("redirect URI '{uri}' is not valid"))
+                })
             })
             .collect::<Result<Vec<_>, _>>()?;
         let native = match self.application_type.as_deref() {
             Some("native") => true,
             Some("web") => false,
-            Some(other) => return Err(format!("application_type '{other}' is not supported")),
+            Some(other) => {
+                return Err(MetadataError::Metadata(format!(
+                    "application_type '{other}' is not supported"
+                )))
+            }
             // A client that only redirects to itself is a native app.
             None => parsed.iter().all(|kind| *kind != RedirectKind::Https),
         };
         if !native && parsed.contains(&RedirectKind::CustomScheme) {
-            return Err("only a native client may use a custom URI scheme".into());
+            return Err(MetadataError::RedirectUri(
+                "only a native client may use a custom URI scheme".into(),
+            ));
         }
         let client_name = match self.client_name.map(|name| name.trim().to_string()) {
             None => None,
             Some(name) if name.is_empty() => None,
             Some(name) if name.chars().count() > MAX_CLIENT_NAME_CHARS => {
-                return Err(format!(
+                return Err(MetadataError::Metadata(format!(
                     "client_name may be at most {MAX_CLIENT_NAME_CHARS} characters"
-                ))
+                )))
             }
             Some(name) if name.chars().any(is_unsafe_in_name) => {
-                return Err(
+                return Err(MetadataError::Metadata(
                     "client_name may not contain control or bidirectional characters".into(),
-                )
+                ))
             }
             Some(name) => Some(name),
         };

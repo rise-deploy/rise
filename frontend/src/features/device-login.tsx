@@ -1,9 +1,10 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { errorText, isApiError } from '../lib/api-error';
-import { REAUTH_MARKER, signInAgain } from '../lib/auth';
+import { REAUTH_FAILED, REAUTH_MARKER, signInAgain } from '../lib/auth';
 import { api } from '../lib/api';
 import { useQueryParam } from '../lib/navigation';
-import { Alert, Button, Field, Input, KV, KVRow, Panel, PanelBody, PanelHead } from '../components/r-ui';
+import { Alert, Button, Field, Input, KV, KVRow, PanelBody, PanelHead } from '../components/r-ui';
+import { ApprovalButtons, ApprovalLoading, ApprovalNotice, ApprovalPage } from './approval-page';
 import {
     AccessEditor,
     AccessRequest,
@@ -45,8 +46,7 @@ function clearReauthMarker() {
     window.history.replaceState(window.history.state, '', url.pathname + url.search + url.hash);
 }
 
-const REAUTH_FAILED =
-    'Rise could not confirm a recent sign-in. Sign out, sign in again, and reopen the link from your terminal.';
+const REAUTH_RETRY = `${REAUTH_FAILED} Then reopen the link from your terminal.`;
 
 export function DeviceLogin() {
     const [userCode, setUserCode] = useQueryParam('user_code');
@@ -63,7 +63,7 @@ export function DeviceLogin() {
             const request = (await api.getDeviceAuthorization(code)) as DeviceAuthorization;
             if (request.reauth_required) {
                 if (!signInAgain({ user_code: request.user_code })) {
-                    setPhase({ kind: 'error', message: REAUTH_FAILED, request });
+                    setPhase({ kind: 'error', message: REAUTH_RETRY, request });
                 }
                 return;
             }
@@ -93,7 +93,7 @@ export function DeviceLogin() {
             }
         } catch (err) {
             if (approve && isApiError(err, 401) && signInAgain({ user_code: request.user_code })) return;
-            setPhase({ kind: 'error', message: isApiError(err, 401) ? REAUTH_FAILED : errorText(err), request });
+            setPhase({ kind: 'error', message: isApiError(err, 401) ? REAUTH_RETRY : errorText(err), request });
         } finally {
             setBusy(false);
         }
@@ -116,129 +116,103 @@ export function DeviceLogin() {
     };
 
     return (
-        <section style={{ maxWidth: 560, margin: '0 auto' }}>
-            <div className="r-page-head">
-                <div className="title-stack">
-                    <h1 className="r-page-title">Device login</h1>
-                    <div className="r-page-sub">Confirm a <code>rise login --device</code> from your terminal.</div>
-                </div>
-            </div>
-
-            <Panel>
-                {phase.kind === 'enter' && (
-                    <>
-                        <PanelHead title="Enter the code shown in your terminal" />
-                        <PanelBody>
-                            <form onSubmit={submitCode} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-                                <Field label="Code">
-                                    <Input
-                                        autoFocus
-                                        placeholder="BCDF-GHJK"
-                                        value={input}
-                                        onChange={(e) => setInput(e.target.value)}
-                                        className="mono"
-                                        style={{ letterSpacing: '0.12em', textTransform: 'uppercase' }}
-                                    />
-                                </Field>
-                                <div>
-                                    <Button type="submit" variant="primary" disabled={!input.trim()}>Continue</Button>
-                                </div>
-                            </form>
-                        </PanelBody>
-                    </>
-                )}
-
-                {phase.kind === 'loading' && (
+        <ApprovalPage title="Device login" sub={<>Confirm a <code>rise login --device</code> from your terminal.</>}>
+            {phase.kind === 'enter' && (
+                <>
+                    <PanelHead title="Enter the code shown in your terminal" />
                     <PanelBody>
-                        <div style={{ display: 'flex', justifyContent: 'center', padding: 24 }}>
-                            <span className="r-spinner lg" />
-                        </div>
-                    </PanelBody>
-                )}
-
-                {phase.kind === 'confirm' && (
-                    <>
-                        <PanelHead title="Approve this login?" />
-                        <PanelBody>
-                            <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-                                <div
+                        <form onSubmit={submitCode} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+                            <Field label="Code">
+                                <Input
+                                    autoFocus
+                                    placeholder="BCDF-GHJK"
+                                    value={input}
+                                    onChange={(e) => setInput(e.target.value)}
                                     className="mono"
-                                    style={{
-                                        fontSize: 28,
-                                        fontWeight: 600,
-                                        letterSpacing: '0.12em',
-                                        textAlign: 'center',
-                                        padding: '8px 0',
-                                    }}
-                                >
-                                    {phase.request.user_code}
-                                </div>
-                                <KV>
-                                    {phase.request.client_name && <KVRow k="Device">{phase.request.client_name}</KVRow>}
-                                    {phase.request.client_ip && <KVRow k="IP address">{phase.request.client_ip}</KVRow>}
-                                    <KVRow k="Requested">{new Date(phase.request.created_at).toLocaleString()}</KVRow>
-                                    <KVRow k="Expires">{new Date(phase.request.expires_at).toLocaleString()}</KVRow>
-                                </KV>
-                                <AccessEditor
-                                    requested={phase.request.requested_access}
-                                    full={full}
-                                    rows={rows}
-                                    onChange={(nextFull, nextRows) => {
-                                        setFull(nextFull);
-                                        setRows(nextRows);
-                                    }}
+                                    style={{ letterSpacing: '0.12em', textTransform: 'uppercase' }}
                                 />
-                                {rowsProblem(full, rows) && <Alert tone="err" icon="info">{rowsProblem(full, rows)}</Alert>}
-                                <Alert tone="warn" icon="info">
-                                    Only approve if you just ran <code>rise login --device</code> yourself and this code
-                                    matches the one in your terminal. Approving signs that terminal in as you, with the access above.
-                                </Alert>
-                                <div style={{ display: 'flex', gap: 8 }}>
-                                    <Button
-                                        variant="primary"
-                                        icon="check"
-                                        loading={busy}
-                                        disabled={rowsProblem(full, rows) !== null}
-                                        onClick={() => decide(phase.request, true)}
-                                    >
-                                        Approve
-                                    </Button>
-                                    <Button icon="close" disabled={busy} onClick={() => decide(phase.request, false)}>
-                                        Deny
-                                    </Button>
-                                </div>
-                            </div>
-                        </PanelBody>
-                    </>
-                )}
-
-                {phase.kind === 'approved' && (
-                    <PanelBody>
-                        <Alert tone="info" icon="check">
-                            Device approved. You can close this tab and return to your terminal.
-                        </Alert>
-                    </PanelBody>
-                )}
-
-                {phase.kind === 'denied' && (
-                    <PanelBody>
-                        <Alert tone="info" icon="close">
-                            Login denied. The terminal that requested it will not be signed in.
-                        </Alert>
-                    </PanelBody>
-                )}
-
-                {phase.kind === 'error' && (
-                    <PanelBody>
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-                            <Alert tone="err" icon="info">{phase.message}</Alert>
+                            </Field>
                             <div>
-                                <Button onClick={startOver}>Enter a different code</Button>
+                                <Button type="submit" variant="primary" disabled={!input.trim()}>Continue</Button>
                             </div>
+                        </form>
+                    </PanelBody>
+                </>
+            )}
+
+            {phase.kind === 'loading' && <ApprovalLoading />}
+
+            {phase.kind === 'confirm' && (
+                <>
+                    <PanelHead title="Approve this login?" />
+                    <PanelBody>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+                            <div
+                                className="mono"
+                                style={{
+                                    fontSize: 28,
+                                    fontWeight: 600,
+                                    letterSpacing: '0.12em',
+                                    textAlign: 'center',
+                                    padding: '8px 0',
+                                }}
+                            >
+                                {phase.request.user_code}
+                            </div>
+                            <KV>
+                                {phase.request.client_name && <KVRow k="Device">{phase.request.client_name}</KVRow>}
+                                {phase.request.client_ip && <KVRow k="IP address">{phase.request.client_ip}</KVRow>}
+                                <KVRow k="Requested">{new Date(phase.request.created_at).toLocaleString()}</KVRow>
+                                <KVRow k="Expires">{new Date(phase.request.expires_at).toLocaleString()}</KVRow>
+                            </KV>
+                            <AccessEditor
+                                requested={phase.request.requested_access}
+                                full={full}
+                                rows={rows}
+                                onChange={(nextFull, nextRows) => {
+                                    setFull(nextFull);
+                                    setRows(nextRows);
+                                }}
+                            />
+                            {rowsProblem(full, rows) && <Alert tone="err" icon="info">{rowsProblem(full, rows)}</Alert>}
+                            <Alert tone="warn" icon="info">
+                                Only approve if you just ran <code>rise login --device</code> yourself and this code
+                                matches the one in your terminal. Approving signs that terminal in as you, with the access above.
+                            </Alert>
+                            <ApprovalButtons
+                                approveLabel="Approve"
+                                busy={busy}
+                                disabled={rowsProblem(full, rows) !== null}
+                                onApprove={() => decide(phase.request, true)}
+                                onDeny={() => decide(phase.request, false)}
+                            />
                         </div>
                     </PanelBody>
-                )}
-            </Panel>
-        </section>
+                </>
+            )}
+
+            {phase.kind === 'approved' && (
+                <ApprovalNotice tone="info" icon="check">
+                    Device approved. You can close this tab and return to your terminal.
+                </ApprovalNotice>
+            )}
+
+            {phase.kind === 'denied' && (
+                <ApprovalNotice tone="info" icon="close">
+                    Login denied. The terminal that requested it will not be signed in.
+                </ApprovalNotice>
+            )}
+
+            {phase.kind === 'error' && (
+                <PanelBody>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+                        <Alert tone="err" icon="info">{phase.message}</Alert>
+                        <div>
+                            <Button onClick={startOver}>Enter a different code</Button>
+                        </div>
+                    </div>
+                </PanelBody>
+            )}
+        </ApprovalPage>
     );
 }

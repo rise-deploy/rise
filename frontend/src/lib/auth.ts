@@ -8,6 +8,9 @@ export async function login(): Promise<void> {
 /** Marks the return from a sign-in a page started, so it never loops. */
 export const REAUTH_MARKER = 'reauth';
 
+/** Shown when a page needs a fresh sign-in and the round-trip did not give it one. */
+export const REAUTH_FAILED = 'Rise could not confirm a recent sign-in. Sign out and sign in again.';
+
 /**
  * Send the user through the sign-in and back to this page with `params`
  * added, once: false when this page already is the return from one.

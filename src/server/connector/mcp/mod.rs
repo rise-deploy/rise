@@ -13,10 +13,14 @@ use crate::server::connector::auth::ConnectorPrincipal;
 use crate::server::connector::dispatch::{project_path, query, segment, ApiError, Dispatcher};
 use crate::server::connector::oauth::grants::{access_of, expires_at};
 use crate::server::state::AppState;
+use rmcp::handler::server::common::{AsRequestContext, FromContextPart};
 use rmcp::handler::server::router::tool::ToolRouter;
-use rmcp::handler::server::tool::Extension;
+use rmcp::handler::server::tool::IntoCallToolResult;
 use rmcp::handler::server::wrapper::Parameters;
-use rmcp::model::{CallToolResult, ContentBlock, Implementation, ServerCapabilities, ServerConfig};
+use rmcp::model::{
+    CallToolResponse, CallToolResult, ContentBlock, Implementation, ServerCapabilities,
+    ServerConfig,
+};
 use rmcp::schemars::{self, JsonSchema};
 use rmcp::{tool, tool_handler, tool_router, ErrorData, ServerHandler};
 use serde::Deserialize;
@@ -39,25 +43,39 @@ pub struct RiseMcp {
     tool_router: ToolRouter<Self>,
 }
 
-/// The connector principal of the request a tool serves.
-fn principal(parts: &axum::http::request::Parts) -> Result<ConnectorPrincipal, ErrorData> {
-    parts
-        .extensions
-        .get::<ConnectorPrincipal>()
-        .cloned()
-        .ok_or_else(|| ErrorData::internal_error("The request is not authenticated", None))
+/// Tools take the connector principal `/mcp`'s authentication attached.
+impl<C: AsRequestContext> FromContextPart<C> for ConnectorPrincipal {
+    fn from_context_part(context: &mut C) -> Result<Self, ErrorData> {
+        let parts = context.as_request_context().extensions.get::<Parts>();
+        parts
+            .and_then(|parts| parts.extensions.get::<ConnectorPrincipal>())
+            .cloned()
+            .ok_or_else(|| ErrorData::internal_error("The request is not authenticated", None))
+    }
 }
 
-/// A tool result: structured content when the call succeeded, a tool error
-/// the model can read when the typed API refused it.
-fn respond(result: Result<Value, ApiError>) -> Result<CallToolResult, ErrorData> {
-    Ok(match result {
-        // Structured content is an object: a list is wrapped.
-        Ok(value @ Value::Object(_)) => CallToolResult::structured(value),
-        Ok(value) => CallToolResult::structured(json!({ "items": value })),
-        Err(error) => CallToolResult::error(vec![ContentBlock::text(error.to_string())]),
-    })
+/// A tool's result as structured content; a list is wrapped, since structured
+/// content is an object.
+pub struct Structured(Value);
+
+impl IntoCallToolResult for Structured {
+    fn into_call_tool_result(self) -> Result<CallToolResponse, ErrorData> {
+        let value = match self.0 {
+            value @ Value::Object(_) => value,
+            value => json!({ "items": value }),
+        };
+        Ok(CallToolResult::structured(value).into())
+    }
 }
+
+/// A refusal from the typed API, as a tool error the model can read.
+impl IntoCallToolResult for ApiError {
+    fn into_call_tool_result(self) -> Result<CallToolResponse, ErrorData> {
+        Ok(CallToolResult::error(vec![ContentBlock::text(self.to_string())]).into())
+    }
+}
+
+type Parts = axum::http::request::Parts;
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ProjectArgs {
@@ -129,18 +147,11 @@ impl RiseMcp {
         description = "Who the connector acts for, and what this connection was granted.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
-    async fn whoami(
-        &self,
-        Extension(parts): Extension<axum::http::request::Parts>,
-    ) -> Result<CallToolResult, ErrorData> {
-        let principal = principal(&parts)?;
-        let me = match self.dispatcher.get(&principal, "/users/me").await {
-            Ok(me) => me,
-            Err(error) => return respond(Err(error)),
-        };
+    async fn whoami(&self, principal: ConnectorPrincipal) -> Result<Structured, ApiError> {
+        let me = self.dispatcher.get(&principal, "/users/me").await?;
         let grant = &principal.0.grant;
-        let access = access_of(grant).map_err(|e| ErrorData::internal_error(e.message, None))?;
-        respond(Ok(json!({
+        let access = access_of(grant)?;
+        Ok(Structured(json!({
             "email": me.get("email"),
             "access": access,
             "may_create_projects": grant.create_projects.is_some()
@@ -155,12 +166,11 @@ impl RiseMcp {
         description = "List the projects this connection can see, with status, owner and URL.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
-    async fn list_projects(
-        &self,
-        Extension(parts): Extension<axum::http::request::Parts>,
-    ) -> Result<CallToolResult, ErrorData> {
-        let principal = principal(&parts)?;
-        respond(self.dispatcher.get(&principal, "/projects").await)
+    async fn list_projects(&self, principal: ConnectorPrincipal) -> Result<Structured, ApiError> {
+        self.dispatcher
+            .get(&principal, "/projects")
+            .await
+            .map(Structured)
     }
 
     #[tool(
@@ -169,12 +179,14 @@ impl RiseMcp {
     )]
     async fn get_project(
         &self,
-        Extension(parts): Extension<axum::http::request::Parts>,
+        principal: ConnectorPrincipal,
         Parameters(args): Parameters<ProjectArgs>,
-    ) -> Result<CallToolResult, ErrorData> {
-        let principal = principal(&parts)?;
+    ) -> Result<Structured, ApiError> {
         let path = project_path(&args.project, "");
-        respond(async { self.dispatcher.get(&principal, &path?).await }.await)
+        self.dispatcher
+            .get(&principal, &path?)
+            .await
+            .map(Structured)
     }
 
     #[tool(
@@ -182,11 +194,7 @@ impl RiseMcp {
                        Only available when the connection may create projects.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
-    async fn list_teams(
-        &self,
-        Extension(parts): Extension<axum::http::request::Parts>,
-    ) -> Result<CallToolResult, ErrorData> {
-        let principal = principal(&parts)?;
+    async fn list_teams(&self, principal: ConnectorPrincipal) -> Result<Structured, ApiError> {
         let teams = self
             .dispatcher
             .get(&principal, "/teams")
@@ -201,7 +209,7 @@ impl RiseMcp {
                         .collect(),
                 )
             });
-        respond(teams)
+        teams.map(Structured)
     }
 
     #[tool(
@@ -210,12 +218,14 @@ impl RiseMcp {
     )]
     async fn list_environments(
         &self,
-        Extension(parts): Extension<axum::http::request::Parts>,
+        principal: ConnectorPrincipal,
         Parameters(args): Parameters<ProjectArgs>,
-    ) -> Result<CallToolResult, ErrorData> {
-        let principal = principal(&parts)?;
+    ) -> Result<Structured, ApiError> {
         let path = project_path(&args.project, "/environments");
-        respond(async { self.dispatcher.get(&principal, &path?).await }.await)
+        self.dispatcher
+            .get(&principal, &path?)
+            .await
+            .map(Structured)
     }
 
     #[tool(
@@ -224,10 +234,9 @@ impl RiseMcp {
     )]
     async fn list_env_vars(
         &self,
-        Extension(parts): Extension<axum::http::request::Parts>,
+        principal: ConnectorPrincipal,
         Parameters(args): Parameters<EnvVarListArgs>,
-    ) -> Result<CallToolResult, ErrorData> {
-        let principal = principal(&parts)?;
+    ) -> Result<Structured, ApiError> {
         let path = project_path(
             &args.project,
             &format!(
@@ -235,7 +244,10 @@ impl RiseMcp {
                 query(&[("environment", args.environment.as_deref())])
             ),
         );
-        respond(async { self.dispatcher.get(&principal, &path?).await }.await)
+        self.dispatcher
+            .get(&principal, &path?)
+            .await
+            .map(Structured)
     }
 
     #[tool(
@@ -244,12 +256,14 @@ impl RiseMcp {
     )]
     async fn list_service_accounts(
         &self,
-        Extension(parts): Extension<axum::http::request::Parts>,
+        principal: ConnectorPrincipal,
         Parameters(args): Parameters<ProjectArgs>,
-    ) -> Result<CallToolResult, ErrorData> {
-        let principal = principal(&parts)?;
+    ) -> Result<Structured, ApiError> {
         let path = project_path(&args.project, "/service-accounts");
-        respond(async { self.dispatcher.get(&principal, &path?).await }.await)
+        self.dispatcher
+            .get(&principal, &path?)
+            .await
+            .map(Structured)
     }
 
     #[tool(
@@ -258,12 +272,14 @@ impl RiseMcp {
     )]
     async fn list_domains(
         &self,
-        Extension(parts): Extension<axum::http::request::Parts>,
+        principal: ConnectorPrincipal,
         Parameters(args): Parameters<ProjectArgs>,
-    ) -> Result<CallToolResult, ErrorData> {
-        let principal = principal(&parts)?;
+    ) -> Result<Structured, ApiError> {
         let path = project_path(&args.project, "/domains");
-        respond(async { self.dispatcher.get(&principal, &path?).await }.await)
+        self.dispatcher
+            .get(&principal, &path?)
+            .await
+            .map(Structured)
     }
 
     #[tool(
@@ -272,10 +288,9 @@ impl RiseMcp {
     )]
     async fn list_deployments(
         &self,
-        Extension(parts): Extension<axum::http::request::Parts>,
+        principal: ConnectorPrincipal,
         Parameters(args): Parameters<DeploymentListArgs>,
-    ) -> Result<CallToolResult, ErrorData> {
-        let principal = principal(&parts)?;
+    ) -> Result<Structured, ApiError> {
         let limit = args.limit.unwrap_or(20).clamp(1, 100).to_string();
         let filter = query(&[
             ("environment", args.environment.as_deref()),
@@ -283,7 +298,10 @@ impl RiseMcp {
             ("limit", Some(&limit)),
         ]);
         let path = project_path(&args.project, &format!("/deployments{filter}"));
-        respond(async { self.dispatcher.get(&principal, &path?).await }.await)
+        self.dispatcher
+            .get(&principal, &path?)
+            .await
+            .map(Structured)
     }
 
     #[tool(
@@ -292,12 +310,14 @@ impl RiseMcp {
     )]
     async fn get_deployment(
         &self,
-        Extension(parts): Extension<axum::http::request::Parts>,
+        principal: ConnectorPrincipal,
         Parameters(args): Parameters<DeploymentArgs>,
-    ) -> Result<CallToolResult, ErrorData> {
-        let principal = principal(&parts)?;
+    ) -> Result<Structured, ApiError> {
         let path = deployment_path(&args.project, &args.deployment_id);
-        respond(async { self.dispatcher.get(&principal, &path?).await }.await)
+        self.dispatcher
+            .get(&principal, &path?)
+            .await
+            .map(Structured)
     }
 
     #[tool(
@@ -306,14 +326,10 @@ impl RiseMcp {
     )]
     async fn get_deployment_logs(
         &self,
-        Extension(parts): Extension<axum::http::request::Parts>,
+        principal: ConnectorPrincipal,
         Parameters(args): Parameters<LogArgs>,
-    ) -> Result<CallToolResult, ErrorData> {
-        let principal = principal(&parts)?;
-        let path = match deployment_path(&args.project, &args.deployment_id) {
-            Ok(path) => path,
-            Err(error) => return respond(Err(error)),
-        };
+    ) -> Result<Structured, ApiError> {
+        let path = deployment_path(&args.project, &args.deployment_id)?;
         let tail = args.tail.unwrap_or(200).clamp(1, 2000).to_string();
         let since = args.since_seconds.map(|s| s.to_string());
         let path = format!(
@@ -325,10 +341,7 @@ impl RiseMcp {
                 ("timestamps", Some("true")),
             ])
         );
-        let events = match self.dispatcher.get_events(&principal, &path).await {
-            Ok(events) => events,
-            Err(error) => return respond(Err(error)),
-        };
+        let events = self.dispatcher.get_events(&principal, &path).await?;
         let lines: Vec<Value> = events
             .into_iter()
             .filter(|(event, _)| event == "log")
@@ -340,7 +353,7 @@ impl RiseMcp {
                 })
             })
             .collect();
-        respond(Ok(json!({ "lines": lines })))
+        Ok(Structured(json!({ "lines": lines })))
     }
 }
 

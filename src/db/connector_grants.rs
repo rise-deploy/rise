@@ -143,28 +143,20 @@ pub async fn delete(pool: &PgPool, id: Uuid) -> Result<()> {
     Ok(())
 }
 
-/// Replace a restricted grant's ceiling if it still equals `expected`, so two
-/// concurrent updates can't drop each other's change. `Ok(false)` means the
-/// ceiling changed (or the grant is gone) and the caller should re-read and
-/// retry.
-pub async fn replace_details_if_unchanged(
-    pool: &PgPool,
-    id: Uuid,
-    expected: &serde_json::Value,
-    details: &serde_json::Value,
-) -> Result<bool> {
-    let result = sqlx::query!(
+/// Append `added` entries to a restricted grant's ceiling, atomically so
+/// concurrent additions all land. A full-access grant is left alone.
+pub async fn extend_details(pool: &PgPool, id: Uuid, added: &serde_json::Value) -> Result<()> {
+    sqlx::query!(
         r#"
-        UPDATE connector_grants SET authorization_details = $3
-        WHERE id = $1 AND authorization_details = $2
+        UPDATE connector_grants SET authorization_details = authorization_details || $2
+        WHERE id = $1 AND authorization_details IS NOT NULL
         "#,
         id,
-        expected,
-        details,
+        added,
     )
     .execute(pool)
     .await?;
-    Ok(result.rows_affected() == 1)
+    Ok(())
 }
 
 /// The grant a refresh token belongs to, rotated or not.

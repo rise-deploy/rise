@@ -6,14 +6,55 @@ use chrono::{DateTime, Utc};
 use sqlx::PgPool;
 use uuid::Uuid;
 
+/// Where a confirmation stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConfirmationStatus {
+    /// Waiting for the user.
+    Pending,
+    /// Confirmed and being carried out.
+    Executing,
+    /// Confirmed and done.
+    Confirmed,
+    /// Confirmed, but the action failed.
+    Failed,
+    Denied,
+    /// Past its expiry or not the caller's; never stored.
+    Expired,
+}
+
+impl ConfirmationStatus {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Executing => "executing",
+            Self::Confirmed => "confirmed",
+            Self::Failed => "failed",
+            Self::Denied => "denied",
+            Self::Expired => "expired",
+        }
+    }
+
+    fn parse(value: &str) -> Result<Self> {
+        [
+            Self::Pending,
+            Self::Executing,
+            Self::Confirmed,
+            Self::Failed,
+            Self::Denied,
+        ]
+        .into_iter()
+        .find(|status| status.as_str() == value)
+        .ok_or_else(|| anyhow::anyhow!("unknown confirmation status '{value}'"))
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Confirmation {
     pub grant_id: Uuid,
     /// The action, tagged with its `kind`.
     pub payload: serde_json::Value,
-    /// `pending`, `confirmed` (carried out), `failed` (confirmed, but the
-    /// action failed) or `denied`.
-    pub status: String,
+    pub status: ConfirmationStatus,
     /// What happened once confirmed.
     pub outcome: Option<String>,
     pub created_at: DateTime<Utc>,
@@ -24,18 +65,16 @@ pub struct Confirmation {
 pub async fn create(
     pool: &PgPool,
     grant_id: Uuid,
-    kind: &str,
     payload: &serde_json::Value,
     expires_at: DateTime<Utc>,
 ) -> Result<Uuid> {
     let id = sqlx::query_scalar!(
         r#"
-        INSERT INTO connector_confirmations (grant_id, kind, payload, expires_at)
-        VALUES ($1, $2, $3, $4)
+        INSERT INTO connector_confirmations (grant_id, payload, expires_at)
+        VALUES ($1, $2, $3)
         RETURNING id
         "#,
         grant_id,
-        kind,
         payload,
         expires_at,
     )
@@ -46,8 +85,7 @@ pub async fn create(
 
 /// The unexpired confirmation with this id, whatever its status.
 pub async fn find(pool: &PgPool, id: Uuid) -> Result<Option<Confirmation>> {
-    let confirmation = sqlx::query_as!(
-        Confirmation,
+    let Some(row) = sqlx::query!(
         r#"
         SELECT grant_id, payload, status, outcome, created_at, expires_at
         FROM connector_confirmations
@@ -56,37 +94,52 @@ pub async fn find(pool: &PgPool, id: Uuid) -> Result<Option<Confirmation>> {
         id,
     )
     .fetch_optional(pool)
-    .await?;
-    Ok(confirmation)
+    .await?
+    else {
+        return Ok(None);
+    };
+    Ok(Some(Confirmation {
+        grant_id: row.grant_id,
+        payload: row.payload,
+        status: ConfirmationStatus::parse(&row.status)?,
+        outcome: row.outcome,
+        created_at: row.created_at,
+        expires_at: row.expires_at,
+    }))
 }
 
-/// Settle a pending confirmation as `executing` (claimed for carrying out) or
-/// `denied`. `Ok(false)` if it was no longer pending, so it is acted on at most
+/// Settle a pending confirmation as `Executing` (claimed for carrying out) or
+/// `Denied`. `Ok(false)` if it was no longer pending, so it is acted on at most
 /// once.
-pub async fn settle(pool: &PgPool, id: Uuid, status: &str) -> Result<bool> {
+pub async fn settle(pool: &PgPool, id: Uuid, status: ConfirmationStatus) -> Result<bool> {
     let result = sqlx::query!(
         r#"
         UPDATE connector_confirmations SET status = $2
         WHERE id = $1 AND status = 'pending' AND expires_at > NOW()
         "#,
         id,
-        status,
+        status.as_str(),
     )
     .execute(pool)
     .await?;
     Ok(result.rows_affected() == 1)
 }
 
-/// Record how an `executing` confirmation turned out: `confirmed` (done) or
-/// `failed`, with a message for the agent.
-pub async fn record_outcome(pool: &PgPool, id: Uuid, status: &str, outcome: &str) -> Result<()> {
+/// Record how an `Executing` confirmation turned out: `Confirmed` (done) or
+/// `Failed`, with a message for the agent.
+pub async fn record_outcome(
+    pool: &PgPool,
+    id: Uuid,
+    status: ConfirmationStatus,
+    outcome: &str,
+) -> Result<()> {
     sqlx::query!(
         r#"
         UPDATE connector_confirmations SET status = $2, outcome = $3
         WHERE id = $1 AND status = 'executing'
         "#,
         id,
-        status,
+        status.as_str(),
         outcome,
     )
     .execute(pool)

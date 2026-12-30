@@ -11,8 +11,7 @@
 -- Clients registered through Dynamic Client Registration (RFC 7591). Clients
 -- identified by a Client ID Metadata Document need no row.
 CREATE TABLE oauth_clients (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    client_id TEXT NOT NULL UNIQUE,
+    client_id TEXT PRIMARY KEY,
     client_name TEXT,
     redirect_uris TEXT[] NOT NULL,
     application_type TEXT NOT NULL CHECK (application_type IN ('web', 'native')),
@@ -58,7 +57,7 @@ CREATE INDEX idx_connector_grants_user_id ON connector_grants (user_id);
 CREATE INDEX idx_connector_grants_absolute_expires_at ON connector_grants (absolute_expires_at);
 
 -- Pending `/oauth/authorize` requests and, once approved, their single-use
--- authorization codes.
+-- authorization codes. Denying deletes the request.
 CREATE TABLE connector_authorization_requests (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     client_id TEXT NOT NULL,
@@ -70,19 +69,17 @@ CREATE TABLE connector_authorization_requests (
     code_challenge TEXT NOT NULL,
     -- An optional ADR-0006 access request the client proposed.
     requested_access JSONB,
-    status TEXT NOT NULL DEFAULT 'pending'
-        CHECK (status IN ('pending', 'approved', 'denied')),
-    -- The approving user and the grant the approval creates once the code is
-    -- redeemed (an unredeemed approval leaves no grant behind).
+    -- Set together on approval: the approving user, the grant created once the
+    -- code is redeemed (an unredeemed approval leaves no grant behind), and the
+    -- code's hash.
     approved_user_id UUID REFERENCES users(id) ON DELETE CASCADE,
     approved_grant JSONB,
     code_hash BYTEA UNIQUE,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     expires_at TIMESTAMPTZ NOT NULL,
     CONSTRAINT connector_authorization_requests_approval_complete CHECK (
-        (status = 'approved') = (
-            approved_user_id IS NOT NULL AND approved_grant IS NOT NULL AND code_hash IS NOT NULL
-        )
+        (approved_user_id IS NULL) = (code_hash IS NULL)
+        AND (approved_grant IS NULL) = (code_hash IS NULL)
     )
 );
 
@@ -106,11 +103,7 @@ CREATE INDEX idx_connector_refresh_tokens_grant_id ON connector_refresh_tokens (
 CREATE TABLE connector_confirmations (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     grant_id UUID NOT NULL REFERENCES connector_grants(id) ON DELETE CASCADE,
-    kind TEXT NOT NULL
-        CHECK (kind IN (
-            'cli_login', 'secret_input', 'delete_project', 'delete_environment',
-            'create_service_account', 'update_service_account'
-        )),
+    -- The action, tagged with its `kind`.
     payload JSONB NOT NULL,
     status TEXT NOT NULL DEFAULT 'pending'
         CHECK (status IN ('pending', 'executing', 'confirmed', 'failed', 'denied')),

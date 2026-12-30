@@ -1,9 +1,10 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { errorText, isApiError } from '../lib/api-error';
-import { signInAgain } from '../lib/auth';
+import { REAUTH_FAILED, signInAgain } from '../lib/auth';
 import { useQueryParam } from '../lib/navigation';
-import { Alert, Button, Field, KV, KVRow, Panel, PanelBody, PanelHead, Select } from '../components/r-ui';
+import { Alert, Field, KV, KVRow, PanelBody, PanelHead, Select } from '../components/r-ui';
 import { approveConnection, ConnectionRequest, denyConnection, getConnectionRequest } from '../lib/connector-api';
+import { ApprovalButtons, ApprovalLoading, ApprovalNotice, ApprovalPage } from './approval-page';
 import { AccessEditor, CONNECTOR_EXCLUDED, GrantRow, Preset, requestFromRows, rowsFromRequest, rowsProblem } from './device-access-editor';
 
 type Phase =
@@ -12,8 +13,7 @@ type Phase =
     | { kind: 'redirecting'; approved: boolean }
     | { kind: 'error'; message: string };
 
-
-const REAUTH_FAILED = 'Rise could not confirm a recent sign-in. Sign out, sign in again, and connect the app once more.';
+const REAUTH_RETRY = `${REAUTH_FAILED} Then connect the app once more.`;
 
 /** What a connector may do on projects it creates. Never a preset that deploys. */
 const CREATED_PROJECT_PRESETS: { value: Preset; label: string }[] = [
@@ -81,7 +81,7 @@ export function Connect() {
         try {
             const request = await getConnectionRequest(id);
             if (request.reauth_required) {
-                if (!signInAgain()) setPhase({ kind: 'error', message: REAUTH_FAILED });
+                if (!signInAgain()) setPhase({ kind: 'error', message: REAUTH_RETRY });
                 return;
             }
             setFull(request.requested_access.kind === 'full');
@@ -119,139 +119,115 @@ export function Connect() {
             window.location.href = redirect;
         } catch (err) {
             if (approve && isApiError(err, 401) && signInAgain()) return;
-            setPhase({ kind: 'error', message: isApiError(err, 401) ? REAUTH_FAILED : errorText(err) });
+            setPhase({ kind: 'error', message: isApiError(err, 401) ? REAUTH_RETRY : errorText(err) });
         } finally {
             setBusy(false);
         }
     };
 
     return (
-        <section style={{ maxWidth: 640, margin: '0 auto' }}>
-            <div className="r-page-head">
-                <div className="title-stack">
-                    <h1 className="r-page-title">Connect an app</h1>
-                    <div className="r-page-sub">An AI agent or app asks to work with Rise on your behalf.</div>
-                </div>
-            </div>
+        <ApprovalPage
+            title="Connect an app"
+            sub="An AI agent or app asks to work with Rise on your behalf."
+            maxWidth={640}
+        >
+            {phase.kind === 'loading' && <ApprovalLoading />}
 
-            <Panel>
-                {phase.kind === 'loading' && (
+            {phase.kind === 'confirm' && (
+                <>
+                    <PanelHead
+                        title={`Allow ${phase.request.client.name} to use Rise?`}
+                        sub="It acts as you, within what you allow here. It can't deploy new code or read secret values."
+                    />
                     <PanelBody>
-                        <div style={{ display: 'flex', justifyContent: 'center', padding: 24 }}>
-                            <span className="r-spinner lg" />
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+                            <KV>
+                                <KVRow k="App">{phase.request.client.name}</KVRow>
+                                <KVRow k={phase.request.client.verified ? 'Published by' : 'Returns to'}>
+                                    <span className="mono">{phase.request.client.host}</span>
+                                </KVRow>
+                                <KVRow k="Expires">
+                                    After {phase.request.grant_idle_expiry_days} days unused, at most{' '}
+                                    {phase.request.grant_absolute_expiry_days} days
+                                </KVRow>
+                            </KV>
+                            {!phase.request.client.verified && (
+                                <Alert tone="warn" icon="info">
+                                    Rise can't verify who publishes this app: its name is its own claim. Only continue
+                                    if you just connected it yourself and expect to return to{' '}
+                                    <span className="mono">{phase.request.client.host}</span>.
+                                </Alert>
+                            )}
+
+                            <Field label="Existing projects">
+                                <AccessEditor
+                                    requested={phase.request.requested_access}
+                                    full={full}
+                                    rows={rows}
+                                    connector
+                                    onChange={(nextFull, nextRows) => {
+                                        setFull(nextFull);
+                                        setRows(nextRows);
+                                    }}
+                                />
+                            </Field>
+
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                                <label style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                                    <input
+                                        type="checkbox"
+                                        checked={createProjects}
+                                        onChange={(e) => setCreateProjects(e.target.checked)}
+                                    />
+                                    Create projects, with this access to the projects it creates:
+                                </label>
+                                {createProjects && (
+                                    <Select
+                                        value={createdPreset}
+                                        onChange={(value) => setCreatedPreset(value as Preset)}
+                                        options={CREATED_PROJECT_PRESETS}
+                                    />
+                                )}
+                            </div>
+
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                                <label style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                                    <input type="checkbox" checked={cliLogin} onChange={(e) => setCliLogin(e.target.checked)} />
+                                    Ask to sign in a Rise CLI for you, at most with:
+                                </label>
+                                {cliLogin && (
+                                    <>
+                                        <Select value={cliCeiling} onChange={setCliCeiling} options={CLI_LOGIN_CEILINGS} />
+                                        <div style={{ fontSize: 12.5, color: 'var(--text-muted)' }}>
+                                            Each CLI login still needs your confirmation in the browser. A CLI can deploy.
+                                        </div>
+                                    </>
+                                )}
+                            </div>
+
+                            {problem && <Alert tone="err" icon="info">{problem}</Alert>}
+                            <ApprovalButtons
+                                approveLabel="Allow"
+                                busy={busy}
+                                disabled={problem !== null}
+                                onApprove={() => decide(phase.request, true)}
+                                onDeny={() => decide(phase.request, false)}
+                            />
+                            <div style={{ fontSize: 12.5, color: 'var(--text-muted)' }}>
+                                You can disconnect it any time from your profile.
+                            </div>
                         </div>
                     </PanelBody>
-                )}
+                </>
+            )}
 
-                {phase.kind === 'confirm' && (
-                    <>
-                        <PanelHead
-                            title={`Allow ${phase.request.client.name} to use Rise?`}
-                            sub="It acts as you, within what you allow here. It can't deploy new code or read secret values."
-                        />
-                        <PanelBody>
-                            <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-                                <KV>
-                                    <KVRow k="App">{phase.request.client.name}</KVRow>
-                                    <KVRow k={phase.request.client.verified ? 'Published by' : 'Returns to'}>
-                                        <span className="mono">{phase.request.client.host}</span>
-                                    </KVRow>
-                                    <KVRow k="Expires">
-                                        After {phase.request.grant_idle_expiry_days} days unused, at most{' '}
-                                        {phase.request.grant_absolute_expiry_days} days
-                                    </KVRow>
-                                </KV>
-                                {!phase.request.client.verified && (
-                                    <Alert tone="warn" icon="info">
-                                        Rise can't verify who publishes this app: its name is its own claim. Only continue
-                                        if you just connected it yourself and expect to return to{' '}
-                                        <span className="mono">{phase.request.client.host}</span>.
-                                    </Alert>
-                                )}
+            {phase.kind === 'redirecting' && (
+                <ApprovalNotice tone="info" icon={phase.approved ? 'check' : 'close'}>
+                    {phase.approved ? 'Connected. Returning to the app…' : 'Denied. Returning to the app…'}
+                </ApprovalNotice>
+            )}
 
-                                <Field label="Existing projects">
-                                    <AccessEditor
-                                        requested={phase.request.requested_access}
-                                        full={full}
-                                        rows={rows}
-                                        connector
-                                        onChange={(nextFull, nextRows) => {
-                                            setFull(nextFull);
-                                            setRows(nextRows);
-                                        }}
-                                    />
-                                </Field>
-
-                                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                                    <label style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-                                        <input
-                                            type="checkbox"
-                                            checked={createProjects}
-                                            onChange={(e) => setCreateProjects(e.target.checked)}
-                                        />
-                                        Create projects, with this access to the projects it creates:
-                                    </label>
-                                    {createProjects && (
-                                        <Select
-                                            value={createdPreset}
-                                            onChange={(value) => setCreatedPreset(value as Preset)}
-                                            options={CREATED_PROJECT_PRESETS}
-                                        />
-                                    )}
-                                </div>
-
-                                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                                    <label style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-                                        <input type="checkbox" checked={cliLogin} onChange={(e) => setCliLogin(e.target.checked)} />
-                                        Ask to sign in a Rise CLI for you, at most with:
-                                    </label>
-                                    {cliLogin && (
-                                        <>
-                                            <Select value={cliCeiling} onChange={setCliCeiling} options={CLI_LOGIN_CEILINGS} />
-                                            <div style={{ fontSize: 12.5, color: 'var(--text-muted)' }}>
-                                                Each CLI login still needs your confirmation in the browser. A CLI can deploy.
-                                            </div>
-                                        </>
-                                    )}
-                                </div>
-
-                                {problem && <Alert tone="err" icon="info">{problem}</Alert>}
-                                <div style={{ display: 'flex', gap: 8 }}>
-                                    <Button
-                                        variant="primary"
-                                        icon="check"
-                                        loading={busy}
-                                        disabled={problem !== null}
-                                        onClick={() => decide(phase.request, true)}
-                                    >
-                                        Allow
-                                    </Button>
-                                    <Button icon="close" disabled={busy} onClick={() => decide(phase.request, false)}>
-                                        Deny
-                                    </Button>
-                                </div>
-                                <div style={{ fontSize: 12.5, color: 'var(--text-muted)' }}>
-                                    You can disconnect it any time from your profile.
-                                </div>
-                            </div>
-                        </PanelBody>
-                    </>
-                )}
-
-                {phase.kind === 'redirecting' && (
-                    <PanelBody>
-                        <Alert tone="info" icon={phase.approved ? 'check' : 'close'}>
-                            {phase.approved ? 'Connected. Returning to the app…' : 'Denied. Returning to the app…'}
-                        </Alert>
-                    </PanelBody>
-                )}
-
-                {phase.kind === 'error' && (
-                    <PanelBody>
-                        <Alert tone="err" icon="info">{phase.message}</Alert>
-                    </PanelBody>
-                )}
-            </Panel>
-        </section>
+            {phase.kind === 'error' && <ApprovalNotice>{phase.message}</ApprovalNotice>}
+        </ApprovalPage>
     );
 }

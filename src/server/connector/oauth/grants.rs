@@ -18,8 +18,7 @@ use uuid::Uuid;
 /// When `grant` ends if its client stops refreshing: the earlier of its
 /// absolute expiry and its idle expiry.
 pub fn expires_at(grant: &ConnectorGrant, settings: &McpSettings) -> DateTime<Utc> {
-    let idle =
-        grant.last_used_at + chrono::Duration::days(i64::from(settings.grant_idle_expiry_days));
+    let idle = grant.last_used_at + settings.grant_idle_expiry();
     idle.min(grant.absolute_expires_at)
 }
 
@@ -28,19 +27,25 @@ pub fn is_expired(grant: &ConnectorGrant, settings: &McpSettings) -> bool {
     expires_at(grant, settings) <= Utc::now()
 }
 
+/// A grant's ceiling; `None` is full access.
+pub fn ceiling_of(grant: &ConnectorGrant) -> anyhow::Result<Option<SessionCeiling>> {
+    let Some(details) = &grant.authorization_details else {
+        return Ok(None);
+    };
+    let details: Vec<serde_json::Value> = serde_json::from_value(details.clone())?;
+    if details.is_empty() {
+        return Ok(Some(SessionCeiling::nothing()));
+    }
+    Ok(Some(
+        SessionCeiling::parse(&details).map_err(|e| anyhow::anyhow!("{e}"))?,
+    ))
+}
+
 /// A grant's ceiling as the access request it stands for.
 pub fn access_of(grant: &ConnectorGrant) -> Result<AccessRequest, ServerError> {
-    let Some(details) = &grant.authorization_details else {
-        return Ok(AccessRequest::Full);
-    };
-    let details: Vec<serde_json::Value> = serde_json::from_value(details.clone())
-        .internal_err("A connector grant carries an unreadable ceiling")?;
-    if details.is_empty() {
-        return Ok(AccessRequest::Restricted { grants: Vec::new() });
-    }
-    Ok(SessionCeiling::parse(&details)
-        .internal_err("A connector grant carries an unreadable ceiling")?
-        .to_access())
+    let ceiling =
+        ceiling_of(grant).internal_err("A connector grant carries an unreadable ceiling")?;
+    Ok(ceiling.map_or(AccessRequest::Full, |ceiling| ceiling.to_access()))
 }
 
 #[derive(Debug, Serialize)]
@@ -72,12 +77,7 @@ pub async fn list(
                 id: grant.id,
                 access: access_of(&grant)?,
                 expires_at: expires_at(&grant, &state.mcp_settings),
-                client: ClientView {
-                    client_id: grant.client_id,
-                    name: grant.client_name,
-                    verified: grant.client_verified,
-                    host: grant.client_host,
-                },
+                client: ClientView::from(&grant),
                 create_projects: grant.create_projects,
                 cli_login: grant.cli_login,
                 created_at: grant.created_at,

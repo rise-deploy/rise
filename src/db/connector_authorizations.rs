@@ -71,7 +71,7 @@ pub async fn find_pending(pool: &PgPool, id: Uuid) -> Result<Option<Authorizatio
                code_challenge, requested_access, approved_user_id, approved_grant,
                created_at, expires_at
         FROM connector_authorization_requests
-        WHERE id = $1 AND status = 'pending' AND expires_at > NOW()
+        WHERE id = $1 AND code_hash IS NULL AND expires_at > NOW()
         "#,
         id,
     )
@@ -94,9 +94,8 @@ pub async fn approve(
     let result = sqlx::query!(
         r#"
         UPDATE connector_authorization_requests
-        SET status = 'approved', approved_user_id = $2, approved_grant = $3, code_hash = $4,
-            expires_at = $5
-        WHERE id = $1 AND status = 'pending' AND expires_at > NOW()
+        SET approved_user_id = $2, approved_grant = $3, code_hash = $4, expires_at = $5
+        WHERE id = $1 AND code_hash IS NULL AND expires_at > NOW()
         "#,
         id,
         user_id,
@@ -109,12 +108,12 @@ pub async fn approve(
     Ok(result.rows_affected() == 1)
 }
 
-/// Deny a pending request. `Ok(false)` if it is no longer pending.
+/// Deny (delete) a pending request. `Ok(false)` if it is no longer pending.
 pub async fn deny(pool: &PgPool, id: Uuid) -> Result<bool> {
     let result = sqlx::query!(
         r#"
-        UPDATE connector_authorization_requests SET status = 'denied'
-        WHERE id = $1 AND status = 'pending' AND expires_at > NOW()
+        DELETE FROM connector_authorization_requests
+        WHERE id = $1 AND code_hash IS NULL AND expires_at > NOW()
         "#,
         id,
     )
@@ -130,10 +129,10 @@ pub async fn consume_code(pool: &PgPool, code_hash: &[u8]) -> Result<Option<Auth
         AuthorizationRequest,
         r#"
         DELETE FROM connector_authorization_requests
-        WHERE code_hash = $1 AND status = 'approved' AND expires_at > NOW()
+        WHERE code_hash = $1 AND expires_at > NOW()
         RETURNING id, client_id, client_name, client_verified, client_host, redirect_uri, state,
                   code_challenge, requested_access, approved_user_id, approved_grant,
-               created_at, expires_at
+                  created_at, expires_at
         "#,
         code_hash,
     )

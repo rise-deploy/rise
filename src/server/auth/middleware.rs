@@ -49,25 +49,13 @@ fn establish_connector_session(
         .extensions()
         .get::<crate::server::connector::dispatch::UserConfirmed>()
         .is_some();
-    let invalid = |e: &dyn std::fmt::Display| {
-        tracing::error!(grant = %live.grant.id, "Connector grant carries an unreadable ceiling: {e}");
+    let ceiling = crate::server::connector::oauth::grants::ceiling_of(&live.grant).map_err(|e| {
+        tracing::error!(grant = %live.grant.id, "Connector grant carries an unreadable ceiling: {e:?}");
         (
             StatusCode::INTERNAL_SERVER_ERROR,
             "Connector grant is unreadable".to_string(),
         )
-    };
-    let ceiling = match &live.grant.authorization_details {
-        None => None,
-        Some(details) => {
-            let details: Vec<serde_json::Value> =
-                serde_json::from_value(details.clone()).map_err(|e| invalid(&e))?;
-            Some(if details.is_empty() {
-                SessionCeiling::nothing()
-            } else {
-                SessionCeiling::parse(&details).map_err(|e| invalid(&e))?
-            })
-        }
-    };
+    })?;
     let extensions = req.extensions_mut();
     extensions.insert(live.principal.clone());
     extensions.insert(SessionDetails {

@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        DELETE FROM connector_authorization_requests\n        WHERE code_hash = $1 AND status = 'approved' AND expires_at > NOW()\n        RETURNING id, client_id, client_name, client_verified, client_host, redirect_uri, state,\n                  code_challenge, requested_access, approved_user_id, approved_grant,\n               created_at, expires_at\n        ",
+  "query": "\n        DELETE FROM connector_authorization_requests\n        WHERE code_hash = $1 AND expires_at > NOW()\n        RETURNING id, client_id, client_name, client_verified, client_host, redirect_uri, state,\n                  code_challenge, requested_access, approved_user_id, approved_grant,\n                  created_at, expires_at\n        ",
   "describe": {
     "columns": [
       {
@@ -168,5 +168,5 @@
       false
     ]
   },
-  "hash": "39e296547f7cff62f50df1156ffef62eebf0cb06e9eff6479bcf6fe8c61284ca"
+  "hash": "2af7e571d2bcafd4bc7d6b7219e51ca8b188a1ae5ee39ee75575877916153464"
 }

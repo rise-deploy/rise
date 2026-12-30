@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT id, client_id, client_name, client_verified, client_host, redirect_uri, state,\n               code_challenge, requested_access, approved_user_id, approved_grant,\n               created_at, expires_at\n        FROM connector_authorization_requests\n        WHERE id = $1 AND status = 'pending' AND expires_at > NOW()\n        ",
+  "query": "\n        SELECT id, client_id, client_name, client_verified, client_host, redirect_uri, state,\n               code_challenge, requested_access, approved_user_id, approved_grant,\n               created_at, expires_at\n        FROM connector_authorization_requests\n        WHERE id = $1 AND code_hash IS NULL AND expires_at > NOW()\n        ",
   "describe": {
     "columns": [
       {
@@ -168,5 +168,5 @@
       false
     ]
   },
-  "hash": "aecc561d266cda9c585ee215c512cf887d77942df077b65d8880ce816c146e95"
+  "hash": "1cc781a4ca4ccaa9a4dd931f7711381bc71800b19e5593ce7bfca701c8d37b85"
 }

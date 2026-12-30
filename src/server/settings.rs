@@ -114,6 +114,13 @@ impl Default for McpSettings {
     }
 }
 
+impl McpSettings {
+    /// How long a grant lasts without a refresh.
+    pub fn grant_idle_expiry(&self) -> chrono::Duration {
+        chrono::Duration::days(i64::from(self.grant_idle_expiry_days))
+    }
+}
+
 fn default_mcp_access_token_ttl_seconds() -> u64 {
     900
 }

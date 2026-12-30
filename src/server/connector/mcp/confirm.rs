@@ -9,17 +9,17 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use super::{principal, respond, RiseMcp};
+use super::{ProjectArgs, RiseMcp, Structured};
 use crate::server::auth::device::{normalize_user_code, DeviceFlow};
 use crate::server::connector::auth::ConnectorPrincipal;
 use crate::server::connector::confirm::{self, Action};
-use crate::server::connector::dispatch::{segment, ApiError};
+use crate::server::connector::dispatch::{project_path, segment, ApiError};
 use axum::http::StatusCode;
-use rmcp::handler::server::tool::{Extension, InputResponses, RequestState};
+use rmcp::handler::server::tool::{InputResponses, IntoCallToolResult, RequestState};
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{
-    CallToolResponse, CallToolResult, ElicitRequest, ElicitRequestParams, ElicitResult,
-    ElicitationAction, InputRequest, InputRequests, InputRequiredResult, ProtocolVersion,
+    CallToolResponse, ElicitRequest, ElicitRequestParams, ElicitResult, ElicitationAction,
+    InputRequest, InputRequests, InputRequiredResult, ProtocolVersion,
 };
 use rmcp::schemars::{self, JsonSchema};
 use rmcp::service::RequestContext;
@@ -27,8 +27,6 @@ use rmcp::{tool, tool_router, ErrorData, RoleServer};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use uuid::Uuid;
-
-type Parts = axum::http::request::Parts;
 
 /// The key of the one input request a confirming tool makes.
 const INPUT_KEY: &str = "confirm";
@@ -74,13 +72,7 @@ fn elicits_urls(ctx: &RequestContext<RoleServer>) -> bool {
 }
 
 fn complete(result: Result<Value, ApiError>) -> Result<CallToolResponse, ErrorData> {
-    respond(result).map(Into::into)
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct DeleteProjectArgs {
-    /// Project name.
-    pub project: String,
+    result.map(Structured).into_call_tool_result()
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -160,13 +152,12 @@ impl RiseMcp {
     )]
     async fn delete_project(
         &self,
-        Extension(parts): Extension<Parts>,
+        principal: ConnectorPrincipal,
         ctx: RequestContext<RoleServer>,
         state: RequestState,
         responses: InputResponses,
-        Parameters(args): Parameters<DeleteProjectArgs>,
+        Parameters(args): Parameters<ProjectArgs>,
     ) -> Result<CallToolResponse, ErrorData> {
-        let principal = principal(&parts)?;
         let action = Action::DeleteProject {
             project: args.project.clone(),
         };
@@ -174,11 +165,9 @@ impl RiseMcp {
             return self.resume(&principal, action, retry).await;
         }
         let checked = async {
-            let project = segment("project", &args.project)?;
+            let base = project_path(&args.project, "")?;
             // Refuse a project the connector can't see before bothering the user.
-            self.dispatcher
-                .get(&principal, &format!("/projects/{project}"))
-                .await
+            self.dispatcher.get(&principal, &base).await
         }
         .await;
         self.ask(&principal, &ctx, checked.map(|_| action)).await
@@ -197,13 +186,12 @@ impl RiseMcp {
     )]
     async fn delete_environment(
         &self,
-        Extension(parts): Extension<Parts>,
+        principal: ConnectorPrincipal,
         ctx: RequestContext<RoleServer>,
         state: RequestState,
         responses: InputResponses,
         Parameters(args): Parameters<DeleteEnvironmentArgs>,
     ) -> Result<CallToolResponse, ErrorData> {
-        let principal = principal(&parts)?;
         let action = Action::DeleteEnvironment {
             project: args.project.clone(),
             environment: args.environment.clone(),
@@ -212,11 +200,13 @@ impl RiseMcp {
             return self.resume(&principal, action, retry).await;
         }
         let checked = async {
-            let path = format!(
-                "/projects/{}/environments/{}",
-                segment("project", &args.project)?,
-                segment("environment", &args.environment)?
-            );
+            let path = project_path(
+                &args.project,
+                &format!(
+                    "/environments/{}",
+                    segment("environment", &args.environment)?
+                ),
+            )?;
             self.dispatcher.get(&principal, &path).await
         }
         .await;
@@ -237,13 +227,12 @@ impl RiseMcp {
     )]
     async fn request_secret(
         &self,
-        Extension(parts): Extension<Parts>,
+        principal: ConnectorPrincipal,
         ctx: RequestContext<RoleServer>,
         state: RequestState,
         responses: InputResponses,
         Parameters(args): Parameters<RequestSecretArgs>,
     ) -> Result<CallToolResponse, ErrorData> {
-        let principal = principal(&parts)?;
         let action = Action::SecretInput {
             project: args.project.clone(),
             key: args.key.clone(),
@@ -253,11 +242,9 @@ impl RiseMcp {
             return self.resume(&principal, action, retry).await;
         }
         let checked = async {
-            let project = segment("project", &args.project)?;
+            let base = project_path(&args.project, "")?;
             segment("key", &args.key)?;
-            self.dispatcher
-                .get(&principal, &format!("/projects/{project}"))
-                .await
+            self.dispatcher.get(&principal, &base).await
         }
         .await;
         self.ask(&principal, &ctx, checked.map(|_| action)).await
@@ -279,13 +266,12 @@ impl RiseMcp {
     )]
     async fn approve_cli_login(
         &self,
-        Extension(parts): Extension<Parts>,
+        principal: ConnectorPrincipal,
         ctx: RequestContext<RoleServer>,
         state: RequestState,
         responses: InputResponses,
         Parameters(args): Parameters<CliLoginArgs>,
     ) -> Result<CallToolResponse, ErrorData> {
-        let principal = principal(&parts)?;
         if let Some(retry) = retry_of(state, responses) {
             let action = Action::CliLogin {
                 user_code: normalize_user_code(&args.user_code).unwrap_or(args.user_code),
@@ -325,13 +311,12 @@ impl RiseMcp {
     )]
     async fn create_service_account(
         &self,
-        Extension(parts): Extension<Parts>,
+        principal: ConnectorPrincipal,
         ctx: RequestContext<RoleServer>,
         state: RequestState,
         responses: InputResponses,
         Parameters(args): Parameters<CreateServiceAccountArgs>,
     ) -> Result<CallToolResponse, ErrorData> {
-        let principal = principal(&parts)?;
         let action = Action::CreateServiceAccount {
             project: args.project.clone(),
             issuer_url: args.issuer_url,
@@ -342,10 +327,10 @@ impl RiseMcp {
             return self.resume(&principal, action, retry).await;
         }
         let checked = async {
-            let project = segment("project", &args.project)?;
+            let base = project_path(&args.project, "")?;
             // The connector must be able to see the project's service accounts.
             self.dispatcher
-                .get(&principal, &format!("/projects/{project}/service-accounts"))
+                .get(&principal, &format!("{base}/service-accounts"))
                 .await
         }
         .await;
@@ -365,13 +350,12 @@ impl RiseMcp {
     )]
     async fn update_service_account(
         &self,
-        Extension(parts): Extension<Parts>,
+        principal: ConnectorPrincipal,
         ctx: RequestContext<RoleServer>,
         state: RequestState,
         responses: InputResponses,
         Parameters(args): Parameters<UpdateServiceAccountArgs>,
     ) -> Result<CallToolResponse, ErrorData> {
-        let principal = principal(&parts)?;
         let action = Action::UpdateServiceAccount {
             project: args.project.clone(),
             service_account: args.service_account.clone(),
@@ -397,22 +381,17 @@ impl RiseMcp {
     )]
     async fn get_confirmation_status(
         &self,
-        Extension(parts): Extension<Parts>,
+        principal: ConnectorPrincipal,
         Parameters(args): Parameters<ConfirmationArgs>,
-    ) -> Result<CallToolResult, ErrorData> {
-        let principal = principal(&parts)?;
-        let result = async {
-            let id: Uuid = args
-                .confirmation_id
-                .parse()
-                .map_err(|_| ApiError::invalid("Invalid confirmation id"))?;
-            let status = confirm::status(&self.state, principal.0.grant.id, id)
-                .await
-                .map_err(ApiError::internal)?;
-            Ok(serde_json::to_value(status).unwrap_or_default())
-        }
-        .await;
-        respond(result)
+    ) -> Result<Structured, ApiError> {
+        let id: Uuid = args
+            .confirmation_id
+            .parse()
+            .map_err(|_| ApiError::invalid("Invalid confirmation id"))?;
+        let status = confirm::status(&self.state, principal.0.grant.id, id)
+            .await
+            .map_err(ApiError::internal)?;
+        Ok(Structured(serde_json::to_value(status).unwrap_or_default()))
     }
 }
 
@@ -490,12 +469,15 @@ impl RiseMcp {
                     .await
                     .map_err(ApiError::internal)?;
             }
+            use crate::db::connector_confirmations::ConfirmationStatus::{
+                Confirmed, Denied, Executing, Expired, Failed, Pending,
+            };
             let mut waited = Duration::ZERO;
             let status = loop {
                 let status = confirm::status(&self.state, grant, retry.id)
                     .await
                     .map_err(ApiError::internal)?;
-                let undecided = matches!(status.status.as_str(), "pending" | "executing");
+                let undecided = matches!(status.status, Pending | Executing);
                 if !undecided || waited >= DECISION_WAIT {
                     break status;
                 }
@@ -503,27 +485,27 @@ impl RiseMcp {
                 waited += DECISION_POLL;
             };
             let url = confirm::confirmation_url(&self.state.public_url, retry.id);
-            match status.status.as_str() {
-                "confirmed" => Ok(serde_json::to_value(status).unwrap_or_default()),
-                "pending" => Ok(pending(retry.id, &url)),
-                "executing" => Ok(json!({
+            match status.status {
+                Confirmed => Ok(serde_json::to_value(status).unwrap_or_default()),
+                Pending => Ok(pending(retry.id, &url)),
+                Executing => Ok(json!({
                     "status": "executing",
                     "confirmation_id": retry.id,
                     "next": "The user confirmed and Rise is carrying it out; call \
                              get_confirmation_status for the outcome.",
                 })),
-                "denied" => Err(ApiError::new(
+                Denied => Err(ApiError::new(
                     StatusCode::FORBIDDEN,
                     "The user declined; nothing was changed",
                 )),
-                "failed" => Err(ApiError::new(
+                Failed => Err(ApiError::new(
                     StatusCode::CONFLICT,
                     format!(
                         "The user confirmed, but it failed: {}",
                         status.outcome.as_deref().unwrap_or("unknown error")
                     ),
                 )),
-                _ => Err(ApiError::new(
+                Expired => Err(ApiError::new(
                     StatusCode::NOT_FOUND,
                     "The confirmation expired; call the tool again",
                 )),

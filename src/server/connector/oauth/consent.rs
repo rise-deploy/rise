@@ -8,6 +8,7 @@
 
 use super::{hash_secret, random_secret, redirect_with};
 use crate::db::connector_authorizations::{self, AuthorizationRequest};
+use crate::db::connector_grants::ConnectorGrant;
 use crate::server::auth::context::{AuthContext, SessionDetails};
 use crate::server::auth::device::approving_session;
 use crate::server::auth::session_scope::compile_grant;
@@ -33,7 +34,44 @@ pub(crate) struct ApprovedGrant {
     /// The ceiling (ADR-0006 `authorization_details`); `None` is full access.
     pub authorization_details: Option<Vec<serde_json::Value>>,
     pub create_projects: Option<String>,
-    pub cli_login: Option<String>,
+    pub cli_login: Option<CliLoginCeiling>,
+}
+
+/// The most a CLI login a connector approves may hold: everything, or a preset
+/// on the grant's projects. Stored and sent as `full` or the preset's name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub enum CliLoginCeiling {
+    Full,
+    Preset(Preset),
+}
+
+impl TryFrom<String> for CliLoginCeiling {
+    type Error = String;
+
+    fn try_from(name: String) -> Result<Self, String> {
+        match name.as_str() {
+            "full" => Ok(Self::Full),
+            name => Preset::from_name(name).map(Self::Preset).ok_or_else(|| {
+                format!("Unknown CLI login ceiling '{name}': use `full` or a preset name")
+            }),
+        }
+    }
+}
+
+impl From<CliLoginCeiling> for String {
+    fn from(ceiling: CliLoginCeiling) -> Self {
+        ceiling.to_string()
+    }
+}
+
+impl std::fmt::Display for CliLoginCeiling {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Full => "full",
+            Self::Preset(preset) => preset.name(),
+        })
+    }
 }
 
 /// A client as the consent page and the Connected apps list show it.
@@ -46,6 +84,23 @@ pub struct ClientView {
     /// redirects.
     pub verified: bool,
     pub host: String,
+}
+
+impl From<&ConnectorGrant> for ClientView {
+    fn from(grant: &ConnectorGrant) -> Self {
+        Self {
+            client_id: grant.client_id.clone(),
+            name: grant.client_name.clone(),
+            verified: grant.client_verified,
+            host: grant.client_host.clone(),
+        }
+    }
+}
+
+/// Whether the caller's session may approve for a connector: a recent browser
+/// session of a user (see [`approving_session`]).
+pub(crate) fn may_approve(auth: &AuthContext, details: Option<&SessionDetails>) -> bool {
+    auth.user_principal().is_some() && approving_session(details).is_some()
 }
 
 #[derive(Debug, Serialize)]
@@ -78,7 +133,7 @@ pub struct ConsentDecision {
     /// The most a CLI login the connector approves may hold: `full` or a
     /// preset on the grant's projects; absent, it may not approve CLI logins.
     #[serde(default)]
-    pub cli_login: Option<String>,
+    pub cli_login: Option<CliLoginCeiling>,
 }
 
 #[derive(Debug, Serialize)]
@@ -132,7 +187,7 @@ pub async fn lookup(
         requested_access,
         created_at: request.created_at,
         expires_at: request.expires_at,
-        reauth_required: auth.user_principal().is_none() || approving_session(details).is_none(),
+        reauth_required: !may_approve(&auth, details),
         grant_idle_expiry_days: state.mcp_settings.grant_idle_expiry_days,
         grant_absolute_expiry_days: state.mcp_settings.grant_absolute_expiry_days,
     }))
@@ -165,13 +220,6 @@ fn validate_decision(decision: &ConsentDecision) -> Result<(), ServerError> {
     if let Some(preset) = decision.create_projects {
         if preset.permissions().contains(&Permission::Deploy) {
             return Err(cant_deploy());
-        }
-    }
-    if let Some(ceiling) = &decision.cli_login {
-        if ceiling != "full" && Preset::from_name(ceiling).is_none() {
-            return Err(ServerError::bad_request(format!(
-                "Unknown CLI login ceiling '{ceiling}': use `full` or a preset name"
-            )));
         }
     }
     Ok(())
@@ -337,9 +385,7 @@ mod tests {
             serde_json::json!({"access": full, "cli_login": "full"})
         ))
         .is_ok());
-        assert!(validate_decision(&decision(
-            serde_json::json!({"access": full, "cli_login": "root"})
-        ))
-        .is_err());
+        let root = serde_json::json!({"access": full, "cli_login": "root"});
+        assert!(serde_json::from_value::<ConsentDecision>(root).is_err());
     }
 }

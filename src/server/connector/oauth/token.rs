@@ -132,6 +132,7 @@ async fn redeem_code(state: &AppState, request: &TokenRequest) -> Result<Respons
     )
     .await?;
 
+    let cli_login = approved.cli_login.map(String::from);
     let details = approved.authorization_details.map(serde_json::Value::from);
     let refresh_token = random_secret();
     let absolute_expires_at = Utc::now()
@@ -149,7 +150,7 @@ async fn redeem_code(state: &AppState, request: &TokenRequest) -> Result<Respons
             client_host: &authorization.client_host,
             authorization_details: details.as_ref(),
             create_projects: approved.create_projects.as_deref(),
-            cli_login: approved.cli_login.as_deref(),
+            cli_login: cli_login.as_deref(),
             absolute_expires_at,
         },
         &hash_secret(&refresh_token),
@@ -177,8 +178,7 @@ async fn refresh(state: &AppState, request: &TokenRequest) -> Result<Response, O
         return Err(OAuthError::invalid_request("client_id is required"));
     };
     let successor = random_secret();
-    let idle_cutoff = chrono::Utc::now()
-        - chrono::Duration::days(i64::from(state.mcp_settings.grant_idle_expiry_days));
+    let idle_cutoff = chrono::Utc::now() - state.mcp_settings.grant_idle_expiry();
     let outcome = connector_grants::rotate_refresh_token(
         &state.db_pool,
         &hash_secret(refresh_token),

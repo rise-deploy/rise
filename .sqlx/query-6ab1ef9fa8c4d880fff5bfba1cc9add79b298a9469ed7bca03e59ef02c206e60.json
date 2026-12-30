@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        INSERT INTO connector_confirmations (grant_id, kind, payload, expires_at)\n        VALUES ($1, $2, $3, $4)\n        RETURNING id\n        ",
+  "query": "\n        INSERT INTO connector_confirmations (grant_id, payload, expires_at)\n        VALUES ($1, $2, $3)\n        RETURNING id\n        ",
   "describe": {
     "columns": [
       {
@@ -18,7 +18,6 @@
     "parameters": {
       "Left": [
         "Uuid",
-        "Text",
         "Jsonb",
         "Timestamptz"
       ]
@@ -27,5 +26,5 @@
       false
     ]
   },
-  "hash": "d58a5ef65893def48d5acb78a0481d347c40115b6707a200f8b02cb35c0b4636"
+  "hash": "6ab1ef9fa8c4d880fff5bfba1cc9add79b298a9469ed7bca03e59ef02c206e60"
 }

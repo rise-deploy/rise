@@ -11,13 +11,15 @@
 
 use std::collections::BTreeMap;
 
-use crate::db::connector_confirmations::{self, Confirmation};
+use crate::db::connector_confirmations::{self, Confirmation, ConfirmationStatus};
 use crate::server::auth::context::{AuthContext, SessionDetails};
-use crate::server::auth::device::{approving_session, DeviceFlow};
+use crate::server::auth::device::DeviceFlow;
 use crate::server::auth::session_scope::compile_grant;
 use crate::server::connector::auth::ConnectorPrincipal;
-use crate::server::connector::dispatch::{env_var_path, segment, Dispatcher};
-use crate::server::connector::oauth::consent::ClientView;
+use crate::server::connector::dispatch::{
+    compact, env_var_path, project_path, segment, Dispatcher,
+};
+use crate::server::connector::oauth::consent::{may_approve, CliLoginCeiling, ClientView};
 use crate::server::connector::oauth::grants::access_of;
 use crate::server::error::{ServerError, ServerErrorExt};
 use crate::server::state::AppState;
@@ -25,8 +27,9 @@ use axum::extract::{Path, State};
 use axum::http::{Method, StatusCode};
 use axum::{Extension, Json};
 use chrono::{DateTime, Utc};
-use rise_backend_auth::session_scope::{AccessRequest, Grant, Preset};
+use rise_backend_auth::session_scope::{AccessRequest, Grant};
 use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 use uuid::Uuid;
 
 /// How long a confirmation link stays open.
@@ -79,17 +82,6 @@ pub enum Action {
 }
 
 impl Action {
-    fn kind(&self) -> &'static str {
-        match self {
-            Action::CliLogin { .. } => "cli_login",
-            Action::SecretInput { .. } => "secret_input",
-            Action::DeleteProject { .. } => "delete_project",
-            Action::DeleteEnvironment { .. } => "delete_environment",
-            Action::CreateServiceAccount { .. } => "create_service_account",
-            Action::UpdateServiceAccount { .. } => "update_service_account",
-        }
-    }
-
     /// One line for the user, shown by an MCP client that opens the
     /// confirmation page itself.
     pub fn summary(&self) -> String {
@@ -144,7 +136,6 @@ pub async fn create(state: &AppState, grant_id: Uuid, action: &Action) -> anyhow
     connector_confirmations::create(
         &state.db_pool,
         grant_id,
-        action.kind(),
         &payload,
         Utc::now() + CONFIRMATION_TTL,
     )
@@ -153,32 +144,26 @@ pub async fn create(state: &AppState, grant_id: Uuid, action: &Action) -> anyhow
 
 /// Where a confirmation stands, for the agent that asked for it.
 #[derive(Debug, Serialize)]
-pub struct ConfirmationStatus {
+pub struct StatusView {
     pub id: Uuid,
-    /// `pending`, `executing` (confirmed, being carried out), `confirmed`
-    /// (done), `failed`, `denied` or `expired`.
-    pub status: String,
+    pub status: ConfirmationStatus,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub outcome: Option<String>,
 }
 
 /// The status of confirmation `id` of grant `grant_id`.
-pub async fn status(
-    state: &AppState,
-    grant_id: Uuid,
-    id: Uuid,
-) -> anyhow::Result<ConfirmationStatus> {
+pub async fn status(state: &AppState, grant_id: Uuid, id: Uuid) -> anyhow::Result<StatusView> {
     Ok(
         match connector_confirmations::find(&state.db_pool, id).await? {
-            Some(c) if c.grant_id == grant_id => ConfirmationStatus {
+            Some(c) if c.grant_id == grant_id => StatusView {
                 id,
                 status: c.status,
                 outcome: c.outcome,
             },
             // Another grant's confirmation reads like a missing one.
-            _ => ConfirmationStatus {
+            _ => StatusView {
                 id,
-                status: "expired".into(),
+                status: ConfirmationStatus::Expired,
                 outcome: None,
             },
         },
@@ -203,7 +188,7 @@ pub async fn action_for_grant(
 /// Record that the user declined confirmation `id` in their MCP client.
 /// False if it was no longer pending.
 pub async fn decline(state: &AppState, id: Uuid) -> anyhow::Result<bool> {
-    connector_confirmations::settle(&state.db_pool, id, "denied").await
+    connector_confirmations::settle(&state.db_pool, id, ConfirmationStatus::Denied).await
 }
 
 /// The CLI login a connector would approve.
@@ -227,7 +212,7 @@ pub struct ConfirmationView {
     pub id: Uuid,
     pub client: ClientView,
     pub action: Action,
-    pub status: String,
+    pub status: ConfirmationStatus,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub outcome: Option<String>,
     pub expires_at: DateTime<Utc>,
@@ -288,8 +273,9 @@ fn cli_login_access(
     let grant = &principal.0.grant;
     let ceiling = grant
         .cli_login
-        .as_deref()
+        .clone()
         .ok_or("This connection may not sign in CLIs")?;
+    let ceiling = CliLoginCeiling::try_from(ceiling)?;
     let granted = access_of(grant).map_err(|e| e.message)?;
     let targets: Option<Vec<Grant>> = match granted {
         AccessRequest::Full => None,
@@ -303,8 +289,8 @@ fn cli_login_access(
         }),
     };
     let preset = match ceiling {
-        "full" => None,
-        name => Some(Preset::from_name(name).ok_or("The connection's CLI ceiling is unreadable")?),
+        CliLoginCeiling::Full => None,
+        CliLoginCeiling::Preset(preset) => Some(preset),
     };
     match requested {
         AccessRequest::Full => match (&targets, preset) {
@@ -389,17 +375,12 @@ pub async fn lookup(
     let grant = &principal.0.grant;
     Ok(Json(ConfirmationView {
         id,
-        client: ClientView {
-            client_id: grant.client_id.clone(),
-            name: grant.client_name.clone(),
-            verified: grant.client_verified,
-            host: grant.client_host.clone(),
-        },
+        client: ClientView::from(grant),
         action,
         status: confirmation.status,
         outcome: confirmation.outcome,
         expires_at: confirmation.expires_at,
-        reauth_required: auth.user_principal().is_none() || approving_session(details).is_none(),
+        reauth_required: !may_approve(&auth, details),
         cli_login,
     }))
 }
@@ -411,10 +392,10 @@ pub async fn confirm(
     details: Option<Extension<SessionDetails>>,
     Path(id): Path<Uuid>,
     body: Option<Json<ConfirmRequest>>,
-) -> Result<Json<ConfirmationStatus>, ServerError> {
+) -> Result<Json<StatusView>, ServerError> {
     let user = auth.user()?;
     let details = details.as_ref().map(|Extension(d)| d);
-    if auth.user_principal().is_none() || approving_session(details).is_none() {
+    if !may_approve(&auth, details) {
         return Err(ServerError::unauthorized("Sign in again to confirm"));
     }
     let (confirmation, principal) = load(&state, user, id).await?;
@@ -442,7 +423,7 @@ pub async fn confirm(
         _ => None,
     };
     // Claimed as `executing`: `confirmed` is recorded only once it is done.
-    if !connector_confirmations::settle(&state.db_pool, id, "executing")
+    if !connector_confirmations::settle(&state.db_pool, id, ConfirmationStatus::Executing)
         .await
         .internal_err("Failed to record the confirmation")?
     {
@@ -468,8 +449,8 @@ pub async fn confirm(
         other => execute(&state, &principal, other, value.as_deref()).await,
     };
     let (status, outcome) = match &result {
-        Ok(message) => ("confirmed", message.as_str()),
-        Err(message) => ("failed", message.as_str()),
+        Ok(message) => (ConfirmationStatus::Confirmed, message.as_str()),
+        Err(message) => (ConfirmationStatus::Failed, message.as_str()),
     };
     connector_confirmations::record_outcome(&state.db_pool, id, status, outcome)
         .await
@@ -477,14 +458,14 @@ pub async fn confirm(
     tracing::info!(
         user = %user.email,
         grant = %principal.0.grant.id,
-        kind = action.kind(),
-        status,
+        kind = %confirmation.payload["kind"],
+        ?status,
         "Connector action confirmed"
     );
     match result {
-        Ok(_) => Ok(Json(ConfirmationStatus {
+        Ok(_) => Ok(Json(StatusView {
             id,
-            status: status.into(),
+            status,
             outcome: Some(outcome.into()),
         })),
         Err(message) => Err(ServerError::bad_request(message)),
@@ -502,7 +483,7 @@ async fn execute(
     let call = async {
         match action {
             Action::DeleteProject { project } => {
-                let path = format!("/projects/{}", segment("project", project)?);
+                let path = project_path(project, "")?;
                 dispatcher
                     .call(principal, Method::DELETE, &path, None::<()>)
                     .await?;
@@ -512,11 +493,10 @@ async fn execute(
                 project,
                 environment,
             } => {
-                let path = format!(
-                    "/projects/{}/environments/{}",
-                    segment("project", project)?,
-                    segment("environment", environment)?
-                );
+                let path = project_path(
+                    project,
+                    &format!("/environments/{}", segment("environment", environment)?),
+                )?;
                 dispatcher
                     .call(principal, Method::DELETE, &path, None::<()>)
                     .await?;
@@ -546,10 +526,7 @@ async fn execute(
                 claims,
                 allowed_environments,
             } => {
-                let path = format!(
-                    "/projects/{}/service-accounts",
-                    segment("project", project)?
-                );
+                let path = project_path(project, "/service-accounts")?;
                 let created = dispatcher
                     .call_confirmed(
                         principal,
@@ -578,15 +555,15 @@ async fn execute(
                 let path = dispatcher
                     .service_account_path(principal, project, service_account)
                     .await?;
-                let mut body = serde_json::json!({
-                    "issuer_url": issuer_url,
-                    "claims": claims,
-                    "allowed_environments": allowed_environments,
-                });
-                // Absent fields stay unchanged; a `null` would clear them.
-                if let Some(body) = body.as_object_mut() {
-                    body.retain(|_, value| !value.is_null());
-                }
+                let body = compact(&[
+                    ("issuer_url", issuer_url.clone().map(Value::from)),
+                    ("claims", claims.as_ref().map(|claims| json!(claims))),
+                    // Absent stays unchanged; an empty list allows every environment.
+                    (
+                        "allowed_environments",
+                        allowed_environments.as_ref().map(|envs| json!(envs)),
+                    ),
+                ]);
                 dispatcher
                     .call_confirmed(principal, Method::PUT, &path, Some(body))
                     .await?;
@@ -604,10 +581,10 @@ pub async fn deny(
     State(state): State<AppState>,
     auth: AuthContext,
     Path(id): Path<Uuid>,
-) -> Result<Json<ConfirmationStatus>, ServerError> {
+) -> Result<Json<StatusView>, ServerError> {
     let user = auth.user()?;
     load(&state, user, id).await?;
-    if !connector_confirmations::settle(&state.db_pool, id, "denied")
+    if !connector_confirmations::settle(&state.db_pool, id, ConfirmationStatus::Denied)
         .await
         .internal_err("Failed to record the decision")?
     {
@@ -616,9 +593,9 @@ pub async fn deny(
             "This confirmation was already settled",
         ));
     }
-    Ok(Json(ConfirmationStatus {
+    Ok(Json(StatusView {
         id,
-        status: "denied".into(),
+        status: ConfirmationStatus::Denied,
         outcome: None,
     }))
 }
@@ -636,7 +613,6 @@ mod tests {
         };
         let value = serde_json::to_value(&action).unwrap();
         assert_eq!(value["kind"], "secret_input");
-        assert_eq!(action.kind(), "secret_input");
         assert_eq!(serde_json::from_value::<Action>(value).unwrap(), action);
     }
 }
