@@ -11,10 +11,8 @@ use crate::db::oauth_clients;
 use crate::server::settings::McpSettings;
 use crate::server::ssrf::{self, SsrfConfig};
 use moka::future::Cache;
-use moka::Expiry;
 use serde::Deserialize;
-use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use url::Url;
 
 /// Longest a client may name itself, in characters.
@@ -23,10 +21,9 @@ const MAX_CLIENT_NAME_CHARS: usize = 100;
 const MAX_REDIRECT_URIS: usize = 10;
 /// Largest metadata document Rise reads, in bytes.
 const MAX_DOCUMENT_BYTES: usize = 64 * 1024;
-/// Bounds on how long a fetched metadata document is trusted.
-const MIN_DOCUMENT_TTL: Duration = Duration::from_secs(5 * 60);
-const MAX_DOCUMENT_TTL: Duration = Duration::from_secs(24 * 60 * 60);
-const DEFAULT_DOCUMENT_TTL: Duration = Duration::from_secs(60 * 60);
+/// How long a fetched metadata document is trusted.
+/// shortcut: a fixed lifetime ignoring Cache-Control, honour it if clients need faster updates.
+const DOCUMENT_TTL: Duration = Duration::from_secs(60 * 60);
 
 /// A resolved client.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,30 +82,11 @@ pub enum ClientError {
     Store(#[source] anyhow::Error),
 }
 
-/// A fetched document, trusted for `ttl`.
-struct CachedDocument {
-    client: ClientIdentity,
-    ttl: Duration,
-}
-
-struct DocumentExpiry;
-
-impl Expiry<String, Arc<CachedDocument>> for DocumentExpiry {
-    fn expire_after_create(
-        &self,
-        _key: &String,
-        value: &Arc<CachedDocument>,
-        _created_at: Instant,
-    ) -> Option<Duration> {
-        Some(value.ttl)
-    }
-}
-
 /// Resolves `client_id`s, caching fetched metadata documents.
 pub struct ClientResolver {
     http: reqwest::Client,
     ssrf: SsrfConfig,
-    documents: Cache<String, Arc<CachedDocument>>,
+    documents: Cache<String, ClientIdentity>,
 }
 
 impl ClientResolver {
@@ -120,7 +98,7 @@ impl ClientResolver {
             ssrf,
             documents: Cache::builder()
                 .max_capacity(1_000)
-                .expire_after(DocumentExpiry)
+                .time_to_live(DOCUMENT_TTL)
                 .build(),
         }
     }
@@ -159,9 +137,9 @@ impl ClientResolver {
 
     async fn fetch_document(&self, client_id: &str) -> Result<ClientIdentity, ClientError> {
         if let Some(cached) = self.documents.get(client_id).await {
-            return Ok(cached.client.clone());
+            return Ok(cached);
         }
-        let document_error = |message: String| ClientError::Document(message);
+        let document_error = ClientError::Document;
         // HTTPS unless the operator relaxed `server.ssrf` for development.
         ssrf::validate_url(client_id, &self.ssrf)
             .await
@@ -179,7 +157,6 @@ impl ClientResolver {
                 response.status()
             )));
         }
-        let ttl = document_ttl(response.headers());
         let mut body = Vec::new();
         while let Some(chunk) = response
             .chunk()
@@ -209,13 +186,7 @@ impl ClientResolver {
             native: registration.native,
         };
         self.documents
-            .insert(
-                client_id.to_string(),
-                Arc::new(CachedDocument {
-                    client: client.clone(),
-                    ttl,
-                }),
-            )
+            .insert(client_id.to_string(), client.clone())
             .await;
         Ok(client)
     }
@@ -233,32 +204,6 @@ fn is_metadata_document_id(client_id: &str) -> bool {
             && url.username().is_empty()
             && url.password().is_none()
     })
-}
-
-/// How long a document is trusted: its `Cache-Control: max-age`, within
-/// bounds, or a default. `no-store`/`no-cache` get the minimum: a document
-/// fetched on every authorization would make Rise a request amplifier.
-fn document_ttl(headers: &reqwest::header::HeaderMap) -> Duration {
-    let Some(cache_control) = headers
-        .get(reqwest::header::CACHE_CONTROL)
-        .and_then(|value| value.to_str().ok())
-    else {
-        return DEFAULT_DOCUMENT_TTL;
-    };
-    let mut ttl = DEFAULT_DOCUMENT_TTL;
-    for directive in cache_control.split(',').map(str::trim) {
-        let directive = directive.to_ascii_lowercase();
-        if directive == "no-store" || directive == "no-cache" {
-            return MIN_DOCUMENT_TTL;
-        }
-        if let Some(seconds) = directive
-            .strip_prefix("max-age=")
-            .and_then(|value| value.parse::<u64>().ok())
-        {
-            ttl = Duration::from_secs(seconds);
-        }
-    }
-    ttl.clamp(MIN_DOCUMENT_TTL, MAX_DOCUMENT_TTL)
 }
 
 /// Whether the operator allows a registered client redirecting to
@@ -587,21 +532,6 @@ mod tests {
         assert!(!is_metadata_document_id("https://claude.ai"));
         assert!(!is_metadata_document_id("abc123"));
         assert!(!is_metadata_document_id("https://claude.ai/c.json#x"));
-    }
-
-    #[test]
-    fn document_lifetimes_follow_cache_control_within_bounds() {
-        use reqwest::header::{HeaderMap, HeaderValue, CACHE_CONTROL};
-        let ttl = |value: &str| {
-            let mut headers = HeaderMap::new();
-            headers.insert(CACHE_CONTROL, HeaderValue::from_str(value).unwrap());
-            document_ttl(&headers)
-        };
-        assert_eq!(document_ttl(&HeaderMap::new()), DEFAULT_DOCUMENT_TTL);
-        assert_eq!(ttl("public, max-age=7200"), Duration::from_secs(7200));
-        assert_eq!(ttl("max-age=1"), MIN_DOCUMENT_TTL);
-        assert_eq!(ttl("max-age=99999999"), MAX_DOCUMENT_TTL);
-        assert_eq!(ttl("no-store"), MIN_DOCUMENT_TTL);
     }
 
     #[test]

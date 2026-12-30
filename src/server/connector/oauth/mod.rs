@@ -20,20 +20,11 @@ pub mod token;
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use base64::Engine;
 use serde::Serialize;
-use sha2::{Digest, Sha256};
+
 use url::Url;
 
-/// A fresh opaque secret: 256 random bits, base64url.
-pub(crate) fn random_secret() -> String {
-    crate::server::auth::device::generate_device_code()
-}
-
-/// What the database keeps of a secret a client presents.
-pub(crate) fn hash_secret(secret: &str) -> Vec<u8> {
-    Sha256::digest(secret.as_bytes()).to_vec()
-}
+pub(crate) use crate::server::auth::device::{hash_secret, random_secret};
 
 /// A PKCE `code_verifier` or `code_challenge`: 43–128 unreserved characters
 /// (RFC 7636 §4.1–4.2).
@@ -50,8 +41,7 @@ pub(crate) fn pkce_matches(verifier: &str, challenge: &str) -> bool {
     if !is_pkce_value(verifier) {
         return false;
     }
-    let computed = base64::engine::general_purpose::URL_SAFE_NO_PAD
-        .encode(Sha256::digest(verifier.as_bytes()));
+    let computed = crate::server::auth::token_storage::generate_code_challenge(verifier);
     computed.as_bytes().ct_eq(challenge.as_bytes()).into()
 }
 

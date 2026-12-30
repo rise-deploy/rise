@@ -10,7 +10,7 @@ mod confirm;
 mod write;
 
 use crate::server::connector::auth::ConnectorPrincipal;
-use crate::server::connector::dispatch::{query, segment, ApiError, Dispatcher};
+use crate::server::connector::dispatch::{project_path, query, segment, ApiError, Dispatcher};
 use crate::server::connector::oauth::grants::{access_of, expires_at};
 use crate::server::state::AppState;
 use rmcp::handler::server::router::tool::ToolRouter;
@@ -173,7 +173,8 @@ impl RiseMcp {
         Parameters(args): Parameters<ProjectArgs>,
     ) -> Result<CallToolResult, ErrorData> {
         let principal = principal(&parts)?;
-        respond(self.get_project_inner(&principal, &args.project).await)
+        let path = project_path(&args.project, "");
+        respond(async { self.dispatcher.get(&principal, &path?).await }.await)
     }
 
     #[tool(
@@ -192,17 +193,11 @@ impl RiseMcp {
             .await
             .map(|teams| {
                 // Names are what a project's owner takes; membership lists stay out.
+                let teams = teams.as_array().into_iter().flatten();
+                let names = teams.filter_map(|team| team.get("name")?.as_str());
                 Value::Array(
-                    teams
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .map(|team| {
-                            json!({ "name": team.get("name"), "owner": format!(
-                        "team:{}",
-                        team.get("name").and_then(Value::as_str).unwrap_or_default()
-                    ) })
-                        })
+                    names
+                        .map(|name| json!({ "name": name, "owner": format!("team:{name}") }))
                         .collect(),
                 )
             });
@@ -219,15 +214,8 @@ impl RiseMcp {
         Parameters(args): Parameters<ProjectArgs>,
     ) -> Result<CallToolResult, ErrorData> {
         let principal = principal(&parts)?;
-        let result = match segment("project", &args.project) {
-            Ok(project) => {
-                self.dispatcher
-                    .get(&principal, &format!("/projects/{project}/environments"))
-                    .await
-            }
-            Err(error) => Err(error),
-        };
-        respond(result)
+        let path = project_path(&args.project, "/environments");
+        respond(async { self.dispatcher.get(&principal, &path?).await }.await)
     }
 
     #[tool(
@@ -240,17 +228,14 @@ impl RiseMcp {
         Parameters(args): Parameters<EnvVarListArgs>,
     ) -> Result<CallToolResult, ErrorData> {
         let principal = principal(&parts)?;
-        let result = match segment("project", &args.project) {
-            Ok(project) => {
-                let path = format!(
-                    "/projects/{project}/env{}",
-                    query(&[("environment", args.environment.as_deref())])
-                );
-                self.dispatcher.get(&principal, &path).await
-            }
-            Err(error) => Err(error),
-        };
-        respond(result)
+        let path = project_path(
+            &args.project,
+            &format!(
+                "/env{}",
+                query(&[("environment", args.environment.as_deref())])
+            ),
+        );
+        respond(async { self.dispatcher.get(&principal, &path?).await }.await)
     }
 
     #[tool(
@@ -263,15 +248,8 @@ impl RiseMcp {
         Parameters(args): Parameters<ProjectArgs>,
     ) -> Result<CallToolResult, ErrorData> {
         let principal = principal(&parts)?;
-        let result = match segment("project", &args.project) {
-            Ok(project) => {
-                self.dispatcher
-                    .get(&principal, &format!("/projects/{project}/service-accounts"))
-                    .await
-            }
-            Err(error) => Err(error),
-        };
-        respond(result)
+        let path = project_path(&args.project, "/service-accounts");
+        respond(async { self.dispatcher.get(&principal, &path?).await }.await)
     }
 
     #[tool(
@@ -284,15 +262,8 @@ impl RiseMcp {
         Parameters(args): Parameters<ProjectArgs>,
     ) -> Result<CallToolResult, ErrorData> {
         let principal = principal(&parts)?;
-        let result = match segment("project", &args.project) {
-            Ok(project) => {
-                self.dispatcher
-                    .get(&principal, &format!("/projects/{project}/domains"))
-                    .await
-            }
-            Err(error) => Err(error),
-        };
-        respond(result)
+        let path = project_path(&args.project, "/domains");
+        respond(async { self.dispatcher.get(&principal, &path?).await }.await)
     }
 
     #[tool(
@@ -306,21 +277,13 @@ impl RiseMcp {
     ) -> Result<CallToolResult, ErrorData> {
         let principal = principal(&parts)?;
         let limit = args.limit.unwrap_or(20).clamp(1, 100).to_string();
-        let result = match segment("project", &args.project) {
-            Ok(project) => {
-                let path = format!(
-                    "/projects/{project}/deployments{}",
-                    query(&[
-                        ("environment", args.environment.as_deref()),
-                        ("status", args.status.as_deref()),
-                        ("limit", Some(&limit)),
-                    ])
-                );
-                self.dispatcher.get(&principal, &path).await
-            }
-            Err(error) => Err(error),
-        };
-        respond(result)
+        let filter = query(&[
+            ("environment", args.environment.as_deref()),
+            ("status", args.status.as_deref()),
+            ("limit", Some(&limit)),
+        ]);
+        let path = project_path(&args.project, &format!("/deployments{filter}"));
+        respond(async { self.dispatcher.get(&principal, &path?).await }.await)
     }
 
     #[tool(
@@ -333,11 +296,8 @@ impl RiseMcp {
         Parameters(args): Parameters<DeploymentArgs>,
     ) -> Result<CallToolResult, ErrorData> {
         let principal = principal(&parts)?;
-        let result = match deployment_path(&args.project, &args.deployment_id) {
-            Ok(path) => self.dispatcher.get(&principal, &path).await,
-            Err(error) => Err(error),
-        };
-        respond(result)
+        let path = deployment_path(&args.project, &args.deployment_id);
+        respond(async { self.dispatcher.get(&principal, &path?).await }.await)
     }
 
     #[tool(
@@ -384,25 +344,9 @@ impl RiseMcp {
     }
 }
 
-impl RiseMcp {
-    async fn get_project_inner(
-        &self,
-        principal: &ConnectorPrincipal,
-        project: &str,
-    ) -> Result<Value, ApiError> {
-        let project = segment("project", project)?;
-        self.dispatcher
-            .get(principal, &format!("/projects/{project}"))
-            .await
-    }
-}
-
 fn deployment_path(project: &str, deployment_id: &str) -> Result<String, ApiError> {
-    Ok(format!(
-        "/projects/{}/deployments/{}",
-        segment("project", project)?,
-        segment("deployment ID", deployment_id)?
-    ))
+    let deployment_id = segment("deployment ID", deployment_id)?;
+    project_path(project, &format!("/deployments/{deployment_id}"))
 }
 
 #[tool_handler(router = self.tool_router)]

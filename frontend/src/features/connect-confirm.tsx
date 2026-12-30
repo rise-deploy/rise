@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { CONFIG } from '../lib/config';
+import { errorText, isApiError } from '../lib/api-error';
+import { signInAgain } from '../lib/auth';
 import { Alert, Button, Field, Input, KV, KVRow, Panel, PanelBody, PanelHead } from '../components/r-ui';
 import {
     confirmAction,
@@ -16,34 +17,7 @@ type Phase =
     | { kind: 'done'; message: string; tone: 'info' | 'err' }
     | { kind: 'error'; message: string };
 
-const REAUTH_MARKER = 'reauth';
 const REAUTH_FAILED = 'Rise could not confirm a recent sign-in. Sign out, sign in again, and reopen the link.';
-
-function errorMessage(err: unknown): string {
-    const message = err instanceof Error ? err.message : String(err);
-    const json = message.indexOf('{');
-    if (json >= 0) {
-        try {
-            const body = JSON.parse(message.slice(json));
-            if (typeof body.error === 'string') return body.error;
-        } catch {
-            // Not JSON: fall through to the raw message.
-        }
-    }
-    return message;
-}
-
-function isAuthError(err: unknown): boolean {
-    return err instanceof Error && err.message === 'Authentication required';
-}
-
-function signInAgain(): boolean {
-    const url = new URL(window.location.href);
-    if (url.searchParams.has(REAUTH_MARKER)) return false;
-    url.searchParams.set(REAUTH_MARKER, '1');
-    window.location.href = `${CONFIG.backendUrl}/api/v1/auth/signin/start?rd=${encodeURIComponent(url.toString())}`;
-    return true;
-}
 
 function title(action: ConnectorAction): string {
     switch (action.kind) {
@@ -91,7 +65,7 @@ export function ConfirmConnectorAction({ confirmationId }: { confirmationId: str
             }
             setPhase({ kind: 'confirm', confirmation });
         } catch (err) {
-            setPhase({ kind: 'error', message: errorMessage(err) });
+            setPhase({ kind: 'error', message: errorText(err) });
         }
     }, [confirmationId]);
 
@@ -113,8 +87,8 @@ export function ConfirmConnectorAction({ confirmationId }: { confirmationId: str
                 setPhase({ kind: 'done', tone: 'info', message: 'Denied. The app was told so.' });
             }
         } catch (err) {
-            if (approve && isAuthError(err) && signInAgain()) return;
-            setPhase({ kind: 'error', message: isAuthError(err) ? REAUTH_FAILED : errorMessage(err) });
+            if (approve && isApiError(err, 401) && signInAgain()) return;
+            setPhase({ kind: 'error', message: isApiError(err, 401) ? REAUTH_FAILED : errorText(err) });
         } finally {
             setBusy(false);
             setValue('');

@@ -74,7 +74,7 @@ fn establish_connector_session(
         identity_uid: live.grant.identity_uid,
         name: None,
         issued_at: live.grant.created_at.timestamp().max(0) as u64,
-        client: Some(rise_backend_auth::SessionClient::Connector),
+        client: None,
     });
     extensions.insert(SessionScope::connector(
         ceiling,

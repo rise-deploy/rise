@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { errorText, isApiError } from '../lib/api-error';
+import { REAUTH_MARKER, signInAgain } from '../lib/auth';
 import { api } from '../lib/api';
-import { CONFIG } from '../lib/config';
 import { useQueryParam } from '../lib/navigation';
 import { Alert, Button, Field, Input, KV, KVRow, Panel, PanelBody, PanelHead } from '../components/r-ui';
 import {
@@ -33,42 +34,6 @@ type Phase =
     | { kind: 'denied' }
     | { kind: 'error'; message: string; request?: DeviceAuthorization };
 
-/** Marks the return from the sign-in this page started, so it never loops. */
-const REAUTH_MARKER = 'reauth';
-
-/** Pull the backend's `{"error": "..."}` message out of an API error. */
-function errorMessage(err: unknown): string {
-    const message = err instanceof Error ? err.message : String(err);
-    const json = message.indexOf('{');
-    if (json >= 0) {
-        try {
-            const body = JSON.parse(message.slice(json));
-            if (typeof body.error === 'string') return body.error;
-        } catch {
-            // Not JSON: fall through to the raw message.
-        }
-    }
-    return message;
-}
-
-function isAuthError(err: unknown): boolean {
-    return err instanceof Error && err.message === 'Authentication required';
-}
-
-/**
- * Approving a device login needs a fresh sign-in. Send the user through the
- * browser login and back here, once: if the session is still not fresh on
- * return, show an error rather than redirecting again.
- */
-function signInAgain(userCode: string): boolean {
-    const url = new URL(window.location.href);
-    if (url.searchParams.has(REAUTH_MARKER)) return false;
-    url.searchParams.set('user_code', userCode);
-    url.searchParams.set(REAUTH_MARKER, '1');
-    window.location.href = `${CONFIG.backendUrl}/api/v1/auth/signin/start?rd=${encodeURIComponent(url.toString())}`;
-    return true;
-}
-
 /**
  * Forget the sign-in round-trip once it is over, so the next code looked up in
  * this tab may start its own.
@@ -97,7 +62,7 @@ export function DeviceLogin() {
         try {
             const request = (await api.getDeviceAuthorization(code)) as DeviceAuthorization;
             if (request.reauth_required) {
-                if (!signInAgain(request.user_code)) {
+                if (!signInAgain({ user_code: request.user_code })) {
                     setPhase({ kind: 'error', message: REAUTH_FAILED, request });
                 }
                 return;
@@ -108,7 +73,7 @@ export function DeviceLogin() {
             setRows(rowsFromRequest(request.requested_access));
             setPhase({ kind: 'confirm', request });
         } catch (err) {
-            setPhase({ kind: 'error', message: errorMessage(err) });
+            setPhase({ kind: 'error', message: errorText(err) });
         }
     }, []);
 
@@ -127,8 +92,8 @@ export function DeviceLogin() {
                 setPhase({ kind: 'denied' });
             }
         } catch (err) {
-            if (approve && isAuthError(err) && signInAgain(request.user_code)) return;
-            setPhase({ kind: 'error', message: isAuthError(err) ? REAUTH_FAILED : errorMessage(err), request });
+            if (approve && isApiError(err, 401) && signInAgain({ user_code: request.user_code })) return;
+            setPhase({ kind: 'error', message: isApiError(err, 401) ? REAUTH_FAILED : errorText(err), request });
         } finally {
             setBusy(false);
         }

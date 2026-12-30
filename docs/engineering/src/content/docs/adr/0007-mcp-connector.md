@@ -261,9 +261,9 @@ handlers. The connector has no authorization logic of its own:
 The in-process request carries the grant's principal as a request extension
 that the auth middleware accepts **only** from the dispatcher. It is a typed
 marker that can't be set from a header, so no internal bearer token is minted
-and none can be replayed. The principal is a session principal with
-`rise_client: connector` (a new `SessionClient` variant) and the grant's
-ceiling. Like CLI sessions, connector principals:
+and none can be replayed. The principal is a session principal with no
+`rise_client` (it is not a browser session) and a connector scope holding the
+grant's ceiling. Like CLI sessions, connector principals:
 
 - can't approve device logins through `/auth/device/approve` (§7 is the only
   path, and it has its own rules);
@@ -273,7 +273,7 @@ ceiling. Like CLI sessions, connector principals:
 
 Install-wide operations stay unavailable, except project creation (§4.1). They
 include teams, `/encrypt`, user lookup and the admin surface. A *full-access*
-grant still can't reach the admin surface: `rise_client: connector` is refused
+grant still can't reach the admin surface: the connector scope is refused
 there the same way it is on device approval.
 
 ### 6. Tokens
@@ -465,9 +465,9 @@ per-backend gaps, and the feature matrix in
 - It adds the first **stateful** user credential. Grants and refresh tokens
   are database rows, and connector requests do a cached grant lookup. That
   buys per-connector revocation, which CLI sessions don't have.
-- `SessionClient` gains `Connector`. Every check that distinguishes `Browser`
-  from `Cli` must decide what `Connector` means. Device approval and the admin
-  surface refuse it, and the route guard treats it like a scoped CLI session.
+- Connector requests carry a connector scope rather than a new
+  `SessionClient`. Checks that require a browser session refuse them because
+  they have none, and the route guard treats them like a scoped CLI session.
 - ADR-0006 gains the `operate` permission, the `rollback` subresource on
   `Deployment`, and the `manage` preset. `deploy` gains the `rollback`
   statement, so no existing preset loses anything. The shared session-ceiling

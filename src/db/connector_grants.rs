@@ -136,11 +136,11 @@ pub async fn delete_for_user(pool: &PgPool, id: Uuid, user_id: Uuid) -> Result<b
 
 /// Revoke (delete) a grant whoever owns it: refresh-token reuse, or a grant
 /// whose user or identity is gone.
-pub async fn delete(pool: &PgPool, id: Uuid) -> Result<bool> {
-    let result = sqlx::query!("DELETE FROM connector_grants WHERE id = $1", id)
+pub async fn delete(pool: &PgPool, id: Uuid) -> Result<()> {
+    sqlx::query!("DELETE FROM connector_grants WHERE id = $1", id)
         .execute(pool)
         .await?;
-    Ok(result.rows_affected() == 1)
+    Ok(())
 }
 
 /// Replace a restricted grant's ceiling if it still equals `expected`, so two
@@ -254,13 +254,9 @@ pub async fn rotate_refresh_token(
 }
 
 /// Delete grants past their absolute expiry or unused since `idle_cutoff`,
-/// and rotated refresh tokens older than `rotated_cutoff` (kept that long only
-/// to recognize reuse). Returns how many grants went.
-pub async fn delete_expired(
-    pool: &PgPool,
-    idle_cutoff: DateTime<Utc>,
-    rotated_cutoff: DateTime<Utc>,
-) -> Result<u64> {
+/// and rotated refresh tokens, kept a day only to recognize reuse. Returns how
+/// many grants went.
+pub async fn delete_expired(pool: &PgPool, idle_cutoff: DateTime<Utc>) -> Result<u64> {
     let grants = sqlx::query!(
         "DELETE FROM connector_grants WHERE absolute_expires_at <= NOW() OR last_used_at < $1",
         idle_cutoff
@@ -268,8 +264,7 @@ pub async fn delete_expired(
     .execute(pool)
     .await?;
     sqlx::query!(
-        "DELETE FROM connector_refresh_tokens WHERE rotated_at < $1",
-        rotated_cutoff
+        "DELETE FROM connector_refresh_tokens WHERE rotated_at < NOW() - INTERVAL '1 day'"
     )
     .execute(pool)
     .await?;

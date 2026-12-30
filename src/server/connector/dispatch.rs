@@ -39,6 +39,18 @@ impl ApiError {
     pub fn invalid(message: impl Into<String>) -> Self {
         Self::new(StatusCode::BAD_REQUEST, message)
     }
+
+    /// An internal failure: logged, and told to the client only as such.
+    pub fn internal(e: anyhow::Error) -> Self {
+        tracing::error!("Connector request failed: {e:?}");
+        Self::new(StatusCode::INTERNAL_SERVER_ERROR, "internal error")
+    }
+}
+
+impl From<crate::server::error::ServerError> for ApiError {
+    fn from(e: crate::server::error::ServerError) -> Self {
+        Self::new(e.status, e.message)
+    }
 }
 
 impl std::fmt::Display for ApiError {
@@ -343,6 +355,23 @@ pub fn segment(what: &str, value: &str) -> Result<String, ApiError> {
             "'{value}' is not a valid {what}"
         )))
     }
+}
+
+/// `/projects/{project}{rest}`.
+pub fn project_path(project: &str, rest: &str) -> Result<String, ApiError> {
+    Ok(format!("/projects/{}{rest}", segment("project", project)?))
+}
+
+/// The path of variable `key`, plus `suffix`, project-wide or in `environment`.
+pub fn env_var_path(
+    project: &str,
+    key: &str,
+    suffix: &str,
+    environment: Option<&str>,
+) -> Result<String, ApiError> {
+    let key = segment("key", key)?;
+    let environment = query(&[("environment", environment)]);
+    project_path(project, &format!("/env/{key}{suffix}{environment}"))
 }
 
 /// `?name=value&…` from the pairs that have a value, or nothing.

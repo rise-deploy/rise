@@ -92,13 +92,7 @@ impl ProjectController {
             debug!("Cleaned up {} expired connector authorization requests", n);
         }
         let idle_cutoff = now - chrono::Duration::days(i64::from(mcp.grant_idle_expiry_days));
-        // Rotated refresh tokens are kept a day past rotation to recognize reuse.
-        let n = crate::db::connector_grants::delete_expired(
-            pool,
-            idle_cutoff,
-            now - chrono::Duration::days(1),
-        )
-        .await?;
+        let n = crate::db::connector_grants::delete_expired(pool, idle_cutoff).await?;
         if n > 0 {
             debug!("Cleaned up {} expired connector grants", n);
         }

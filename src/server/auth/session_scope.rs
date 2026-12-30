@@ -435,9 +435,7 @@ pub async fn scope_guard(State(state): State<AppState>, req: Request, next: Next
         .map(|matched| matched.as_str().trim_start_matches("/api/v1").to_string())
         .unwrap_or_default();
     let rule = match classify(req.method(), &path) {
-        // A connector creates projects only when its grant says so; the
-        // project then joins the grant (ADR-0007 §4.1).
-        // Listing teams lets it pick an owner.
+        // A connector may create projects if its grant says so, and list teams to pick an owner.
         Rule::FullAccess
             if scope.may_create_projects()
                 && ((req.method() == Method::POST && path == "/projects")
@@ -669,9 +667,13 @@ pub(crate) mod tests {
 
     /// A scoped session granting `access` (an [`AccessRequest`] as JSON).
     pub(crate) fn scope(access: serde_json::Value) -> SessionScope {
+        SessionScope::new(ceiling(access), "default")
+    }
+
+    fn ceiling(access: serde_json::Value) -> SessionCeiling {
         let request: AccessRequest = serde_json::from_value(access).unwrap();
         let details = rise_backend_auth::session_scope::compile("default", &request).unwrap();
-        SessionScope::new(SessionCeiling::parse(&details).unwrap(), "default")
+        SessionCeiling::parse(&details).unwrap()
     }
 
     #[test]
@@ -741,25 +743,21 @@ pub(crate) mod tests {
         assert_eq!(query_param(&bare, "environment"), None);
     }
 
-    fn connector(access: Option<serde_json::Value>, create_projects: bool) -> SessionScope {
-        let ceiling = access.map(|access| {
-            let request: AccessRequest = serde_json::from_value(access).unwrap();
-            let details = rise_backend_auth::session_scope::compile("default", &request).unwrap();
-            SessionCeiling::parse(&details).unwrap()
-        });
-        SessionScope::connector(
-            ceiling,
-            "default",
-            ConnectorScope {
-                create_projects,
-                user_confirmed: false,
-            },
-        )
+    fn connector(
+        ceiling: Option<SessionCeiling>,
+        create_projects: bool,
+        user_confirmed: bool,
+    ) -> SessionScope {
+        let scope = ConnectorScope {
+            create_projects,
+            user_confirmed,
+        };
+        SessionScope::connector(ceiling, "default", scope)
     }
 
     #[test]
     fn a_full_access_connector_never_deploys_or_reads_values() {
-        let scope = connector(None, false);
+        let scope = connector(None, false, false);
         assert!(scope.allows(Operation::new(Verb::Update, Kind::Project), "app", None));
         assert!(scope.allows(
             Operation::sub(Verb::Create, Kind::Deployment, Subresource::Rollback),
@@ -787,56 +785,43 @@ pub(crate) mod tests {
     #[test]
     fn a_restricted_connector_is_bounded_by_its_grant() {
         let scope = connector(
-            Some(serde_json::json!({"kind": "restricted", "grants": [
-                {"project": "app", "preset": "manage"}
-            ]})),
+            Some(ceiling(
+                serde_json::json!({"kind": "restricted", "grants": [
+                    {"project": "app", "preset": "manage"}
+                ]}),
+            )),
+            false,
             false,
         );
         assert!(scope.allows(Operation::new(Verb::Update, Kind::Project), "app", None));
         assert!(!scope.allows(Operation::new(Verb::Get, Kind::Project), "other", None));
         assert!(!scope.may_create_projects());
         let creator = connector(
-            Some(serde_json::json!({"kind": "restricted", "grants": [
-                {"project": "app", "preset": "read"}
-            ]})),
+            Some(ceiling(
+                serde_json::json!({"kind": "restricted", "grants": [
+                    {"project": "app", "preset": "read"}
+                ]}),
+            )),
             true,
+            false,
         );
         assert!(creator.may_create_projects());
     }
 
     #[test]
     fn a_create_only_connector_reaches_nothing_yet() {
-        let scope = SessionScope::connector(
-            Some(SessionCeiling::nothing()),
-            "default",
-            ConnectorScope {
-                create_projects: true,
-                user_confirmed: false,
-            },
-        );
+        let scope = connector(Some(SessionCeiling::nothing()), true, false);
         assert!(!scope.allows(Operation::new(Verb::Get, Kind::Project), "app", None));
         assert!(scope.may_create_projects());
     }
 
     #[test]
     fn connectors_trust_deployer_identities_only_once_the_user_confirms() {
-        let ceiling = || {
-            let request: AccessRequest = serde_json::from_value(serde_json::json!(
-                {"kind": "restricted", "grants": [{"project": "app", "preset": "manage"}]}
-            ))
-            .unwrap();
-            let details = rise_backend_auth::session_scope::compile("default", &request).unwrap();
-            SessionCeiling::parse(&details).unwrap()
-        };
         let scope = |user_confirmed| {
-            SessionScope::connector(
-                Some(ceiling()),
-                "default",
-                ConnectorScope {
-                    create_projects: false,
-                    user_confirmed,
-                },
-            )
+            let access = serde_json::json!(
+                {"kind": "restricted", "grants": [{"project": "app", "preset": "manage"}]}
+            );
+            connector(Some(ceiling(access)), false, user_confirmed)
         };
         for verb in [Verb::Create, Verb::Update] {
             let op = Operation::new(verb, Kind::ServiceAccount);

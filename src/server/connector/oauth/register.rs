@@ -21,19 +21,12 @@ pub async fn register(
     client_ip: ClientIp,
     body: Result<Json<ClientMetadata>, JsonRejection>,
 ) -> Response {
-    if !state.mcp_settings.enabled || !state.mcp_settings.dynamic_client_registration {
+    if !state.mcp_settings.dynamic_client_registration {
         return StatusCode::NOT_FOUND.into_response();
     }
-    if let Err(retry_after) = state
-        .connector
-        .rate_limiter
-        .hit(
-            crate::server::rate_limit::ConnectorEndpoint::Register,
-            &client_ip.rate_limit_key(),
-        )
-        .await
-    {
-        tracing::warn!(ip = %client_ip, "Connector client registration rate limited");
+    let ip = client_ip.rate_limit_key();
+    let limited = state.connector.rate_limiter.register(&ip);
+    if let Err(retry_after) = limited.await {
         return OAuthError::rate_limited(retry_after);
     }
     let metadata = match body {

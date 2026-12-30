@@ -196,17 +196,6 @@ pub struct ConnectorRateLimiter {
     registrations: WindowCounter,
 }
 
-/// The endpoint groups of [`ConnectorRateLimiter`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ConnectorEndpoint {
-    /// `/oauth/token`, `/oauth/revoke`.
-    Token,
-    /// `/oauth/authorize`.
-    Authorize,
-    /// `/oauth/register`.
-    Register,
-}
-
 impl ConnectorRateLimiter {
     const WINDOW_SECS: u64 = 60;
     /// Generous: a host behind one address (a NAT) may run many clients,
@@ -232,24 +221,28 @@ impl ConnectorRateLimiter {
         }
     }
 
-    /// Count one request to `endpoint` from `ip`: `Err(retry_after_secs)`
-    /// once over a limit.
-    pub async fn hit(&self, endpoint: ConnectorEndpoint, ip: &str) -> Result<(), u64> {
-        match endpoint {
-            ConnectorEndpoint::Token => self.token_per_ip.hit(ip).await,
-            ConnectorEndpoint::Authorize => self.interactive_per_ip.hit(ip).await,
-            ConnectorEndpoint::Register => {
-                self.interactive_per_ip.hit(ip).await?;
-                self.registrations.hit("register").await
-            }
-        }
+    /// Count a `/oauth/token` or `/oauth/revoke` request from `ip`.
+    pub async fn token(&self, ip: &str) -> Result<(), u64> {
+        limited(ip, "token", self.token_per_ip.hit(ip).await)
+    }
+
+    /// Count a `/oauth/authorize` request from `ip`.
+    pub async fn authorize(&self, ip: &str) -> Result<(), u64> {
+        limited(ip, "authorize", self.interactive_per_ip.hit(ip).await)
+    }
+
+    /// Count a `/oauth/register` request from `ip`.
+    pub async fn register(&self, ip: &str) -> Result<(), u64> {
+        let result = match self.interactive_per_ip.hit(ip).await {
+            Ok(()) => self.registrations.hit("register").await,
+            over => over,
+        };
+        limited(ip, "register", result)
     }
 }
 
-impl Default for ConnectorRateLimiter {
-    fn default() -> Self {
-        Self::new()
-    }
+fn limited(ip: &str, endpoint: &str, result: Result<(), u64>) -> Result<(), u64> {
+    result.inspect_err(|_| tracing::warn!(ip, endpoint, "Connector OAuth endpoint rate limited"))
 }
 
 /// Rate limiter for the workload identity token-exchange endpoint. See

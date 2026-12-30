@@ -1,9 +1,10 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { CONFIG } from '../lib/config';
+import { errorText, isApiError } from '../lib/api-error';
+import { signInAgain } from '../lib/auth';
 import { useQueryParam } from '../lib/navigation';
 import { Alert, Button, Field, KV, KVRow, Panel, PanelBody, PanelHead, Select } from '../components/r-ui';
 import { approveConnection, ConnectionRequest, denyConnection, getConnectionRequest } from '../lib/connector-api';
-import { AccessEditor, GrantRow, Preset, requestFromRows, rowsFromRequest, rowsProblem } from './device-access-editor';
+import { AccessEditor, CONNECTOR_EXCLUDED, GrantRow, Preset, requestFromRows, rowsFromRequest, rowsProblem } from './device-access-editor';
 
 type Phase =
     | { kind: 'loading' }
@@ -11,8 +12,6 @@ type Phase =
     | { kind: 'redirecting'; approved: boolean }
     | { kind: 'error'; message: string };
 
-/** Marks the return from the sign-in this page started, so it never loops. */
-const REAUTH_MARKER = 'reauth';
 
 const REAUTH_FAILED = 'Rise could not confirm a recent sign-in. Sign out, sign in again, and connect the app once more.';
 
@@ -31,38 +30,11 @@ const CLI_LOGIN_CEILINGS: { value: string; label: string }[] = [
     { value: 'full', label: 'Full access' },
 ];
 
-function errorMessage(err: unknown): string {
-    const message = err instanceof Error ? err.message : String(err);
-    const json = message.indexOf('{');
-    if (json >= 0) {
-        try {
-            const body = JSON.parse(message.slice(json));
-            if (typeof body.error === 'string') return body.error;
-        } catch {
-            // Not JSON: fall through to the raw message.
-        }
-    }
-    return message;
-}
-
-function isAuthError(err: unknown): boolean {
-    return err instanceof Error && err.message === 'Authentication required';
-}
-
-/** Approving needs a fresh sign-in: go through the login and back, once. */
-function signInAgain(): boolean {
-    const url = new URL(window.location.href);
-    if (url.searchParams.has(REAUTH_MARKER)) return false;
-    url.searchParams.set(REAUTH_MARKER, '1');
-    window.location.href = `${CONFIG.backendUrl}/api/v1/auth/signin/start?rd=${encodeURIComponent(url.toString())}`;
-    return true;
-}
-
 /** A connector never deploys or reads values: drop what it asked for of those. */
 function connectorRows(rows: GrantRow[]): GrantRow[] {
     return rows.map((row) => ({
         ...row,
-        permissions: row.permissions.filter((p) => p !== 'deploy' && p !== 'secrets'),
+        permissions: row.permissions.filter((p) => !CONNECTOR_EXCLUDED.includes(p)),
     }));
 }
 
@@ -116,7 +88,7 @@ export function Connect() {
             setRows(connectorRows(rowsFromRequest(request.requested_access)));
             setPhase({ kind: 'confirm', request });
         } catch (err) {
-            setPhase({ kind: 'error', message: errorMessage(err) });
+            setPhase({ kind: 'error', message: errorText(err) });
         }
     }, []);
 
@@ -146,8 +118,8 @@ export function Connect() {
             setPhase({ kind: 'redirecting', approved: approve });
             window.location.href = redirect;
         } catch (err) {
-            if (approve && isAuthError(err) && signInAgain()) return;
-            setPhase({ kind: 'error', message: isAuthError(err) ? REAUTH_FAILED : errorMessage(err) });
+            if (approve && isApiError(err, 401) && signInAgain()) return;
+            setPhase({ kind: 'error', message: isApiError(err, 401) ? REAUTH_FAILED : errorText(err) });
         } finally {
             setBusy(false);
         }

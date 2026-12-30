@@ -301,23 +301,10 @@ mod tests {
     #[test]
     fn test_verify_rise_jwt_rejects_hs256_connector_typ() {
         let signer = create_test_signer();
-        let session = signer
-            .sign_user_jwt(
-                &serde_json::json!({"sub": "user123", "email": "user@example.com"}),
-                &session_user(),
-                None,
-                "https://rise.test",
-                None,
-            )
-            .unwrap();
-        // Re-sign the session's claims under the connector typ with the HS256 key.
-        let claims: serde_json::Value = jsonwebtoken::dangerous::insecure_decode(&session)
-            .unwrap()
-            .claims;
+        // A session's claims under the connector typ, signed with the HS256 key.
         let mut header = jsonwebtoken::Header::new(Algorithm::HS256);
         header.typ = Some(RISE_CONNECTOR_TYP.to_string());
-        let forged =
-            jsonwebtoken::encode(&header, &claims, signer.hs256_encoding_key_for_tests()).unwrap();
+        let forged = jsonwebtoken::encode(&header, &session_claims(), &hs256_key()).unwrap();
         assert!(signer.verify_rise_jwt(&forged).is_err());
     }
 

@@ -16,7 +16,7 @@ use crate::server::auth::context::{AuthContext, SessionDetails};
 use crate::server::auth::device::{approving_session, DeviceFlow};
 use crate::server::auth::session_scope::compile_grant;
 use crate::server::connector::auth::ConnectorPrincipal;
-use crate::server::connector::dispatch::{query, segment, Dispatcher};
+use crate::server::connector::dispatch::{env_var_path, segment, Dispatcher};
 use crate::server::connector::oauth::consent::ClientView;
 use crate::server::connector::oauth::grants::access_of;
 use crate::server::error::{ServerError, ServerErrorExt};
@@ -529,12 +529,7 @@ async fn execute(
                 key,
                 environment,
             } => {
-                let path = format!(
-                    "/projects/{}/env/{}{}",
-                    segment("project", project)?,
-                    segment("key", key)?,
-                    query(&[("environment", environment.as_deref())])
-                );
+                let path = env_var_path(project, key, "", environment.as_deref())?;
                 dispatcher
                     .call(
                         principal,
@@ -583,18 +578,14 @@ async fn execute(
                 let path = dispatcher
                     .service_account_path(principal, project, service_account)
                     .await?;
-                let mut body = serde_json::Map::new();
-                if let Some(issuer_url) = issuer_url {
-                    body.insert("issuer_url".into(), issuer_url.clone().into());
-                }
-                if let Some(claims) = claims {
-                    body.insert("claims".into(), serde_json::json!(claims));
-                }
-                if let Some(environments) = allowed_environments {
-                    body.insert(
-                        "allowed_environments".into(),
-                        serde_json::json!(environments),
-                    );
+                let mut body = serde_json::json!({
+                    "issuer_url": issuer_url,
+                    "claims": claims,
+                    "allowed_environments": allowed_environments,
+                });
+                // Absent fields stay unchanged; a `null` would clear them.
+                if let Some(body) = body.as_object_mut() {
+                    body.retain(|_, value| !value.is_null());
                 }
                 dispatcher
                     .call_confirmed(principal, Method::PUT, &path, Some(body))

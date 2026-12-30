@@ -65,12 +65,11 @@ impl GrantCache {
         state: &AppState,
         grant_id: Uuid,
     ) -> Result<Option<Arc<LiveGrant>>, anyhow::Error> {
-        if let Some(cached) = self.grants.get(&grant_id).await {
-            return Ok(cached);
-        }
-        let live = load_live_grant(state, grant_id).await?.map(Arc::new);
-        self.grants.insert(grant_id, live.clone()).await;
-        Ok(live)
+        let load = async { Ok(load_live_grant(state, grant_id).await?.map(Arc::new)) };
+        self.grants
+            .try_get_with(grant_id, load)
+            .await
+            .map_err(|e: Arc<anyhow::Error>| anyhow::anyhow!("{e:?}"))
     }
 }
 
@@ -130,20 +129,10 @@ pub async fn connector_auth_middleware(
     mut req: Request,
     next: Next,
 ) -> Response {
-    let Some(token) = req
-        .headers()
-        .get(header::AUTHORIZATION)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| {
-            value
-                .strip_prefix("Bearer ")
-                .or_else(|| value.strip_prefix("bearer "))
-        })
-        .map(str::trim)
-    else {
+    let Some(token) = crate::server::auth::middleware::extract_bearer_token(req.headers()) else {
         return unauthorized(&state, false);
     };
-    let claims = match state.jwt_signer.verify_rise_jwt(token) {
+    let claims = match state.jwt_signer.verify_rise_jwt(&token) {
         Ok(RiseToken::Connector(claims)) if claims.aud == resource_url(&state.public_url) => claims,
         Ok(_) => {
             tracing::debug!("Refused a non-connector token at /mcp");

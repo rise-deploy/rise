@@ -37,7 +37,10 @@ const PERMISSIONS: { id: Permission; label: string; environment: boolean }[] = [
     { id: 'project-admin', label: 'Project admin', environment: false },
 ];
 
-export const PRESETS: Record<Preset, Permission[]> = {
+/** What no connector may hold (ADR-0007 §8). */
+export const CONNECTOR_EXCLUDED: Permission[] = ['deploy', 'secrets'];
+
+const PRESETS: Record<Preset, Permission[]> = {
     read: ['view'],
     deploy: ['view', 'logs', 'operate', 'deploy'],
     develop: ['view', 'logs', 'operate', 'deploy', 'env-vars'],
@@ -129,9 +132,9 @@ export function AccessEditor({
      */
     connector?: boolean;
 }) {
-    const permissionsShown = PERMISSIONS.filter((p) => !connector || (p.id !== 'deploy' && p.id !== 'secrets'));
+    const permissionsShown = PERMISSIONS.filter((p) => !connector || !CONNECTOR_EXCLUDED.includes(p.id));
     const presetsShown = (Object.keys(PRESETS) as Preset[]).filter(
-        (preset) => !connector || (!PRESETS[preset].includes('deploy') && !PRESETS[preset].includes('secrets')),
+        (preset) => !connector || !PRESETS[preset].some((p) => CONNECTOR_EXCLUDED.includes(p)),
     );
     const update = (index: number, patch: Partial<GrantRow>) =>
         onChange(

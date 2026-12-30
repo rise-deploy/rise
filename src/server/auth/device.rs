@@ -63,8 +63,9 @@ const USER_CODE_LEN: usize = 8;
 /// Draws before giving up on finding a free user code.
 const USER_CODE_ATTEMPTS: usize = 5;
 
-/// A fresh device code: 256 random bits, base64url.
-pub fn generate_device_code() -> String {
+/// A fresh opaque secret (a device code, an OAuth code or token): 256
+/// random bits, base64url.
+pub fn random_secret() -> String {
     let mut random_bytes = [0u8; 32];
     rand::rng().fill_bytes(&mut random_bytes);
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(random_bytes)
@@ -96,8 +97,8 @@ pub fn normalize_user_code(input: &str) -> Option<String> {
     valid.then(|| format_user_code(&raw))
 }
 
-/// Only the hash of a device code is stored.
-fn hash_device_code(device_code: &str) -> Vec<u8> {
+/// What the database keeps of a secret: its SHA-256.
+pub(crate) fn hash_secret(device_code: &str) -> Vec<u8> {
     Sha256::digest(device_code.as_bytes()).to_vec()
 }
 
@@ -214,8 +215,8 @@ impl<'a> DeviceFlow<'a> {
         access: Option<&AccessRequest>,
     ) -> anyhow::Result<StartedDeviceLogin> {
         let requested_access = access.map(serde_json::to_value).transpose()?;
-        let device_code = generate_device_code();
-        let device_code_hash = hash_device_code(&device_code);
+        let device_code = random_secret();
+        let device_code_hash = hash_secret(&device_code);
         let expires_at = Utc::now() + DEVICE_CODE_TTL;
         // The name is requester-chosen display text: keep it short.
         let client_name = client_name.map(|name| name.chars().take(64).collect::<String>());
@@ -253,7 +254,7 @@ impl<'a> DeviceFlow<'a> {
 
     /// Answer one poll by the CLI holding `device_code`.
     pub async fn exchange(&self, device_code: &str) -> DeviceExchangeResponse {
-        let hash = hash_device_code(device_code);
+        let hash = hash_secret(device_code);
         let row = match device_authorizations::find_by_device_code_hash(self.pool, &hash).await {
             Ok(Some(row)) => row,
             Ok(None) => {
@@ -666,11 +667,11 @@ mod tests {
 
     #[test]
     fn device_codes_are_distinct_and_hashed() {
-        let a = generate_device_code();
-        let b = generate_device_code();
+        let a = random_secret();
+        let b = random_secret();
         assert_ne!(a, b);
-        assert_eq!(hash_device_code(&a), hash_device_code(&a));
-        assert_ne!(hash_device_code(&a), hash_device_code(&b));
+        assert_eq!(hash_secret(&a), hash_secret(&a));
+        assert_ne!(hash_secret(&a), hash_secret(&b));
     }
 
     fn details(issued_at: u64, client: Option<SessionClient>) -> SessionDetails {

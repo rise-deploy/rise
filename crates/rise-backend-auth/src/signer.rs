@@ -272,11 +272,6 @@ impl RiseTokenSigner {
     }
 
     /// HS256 decoding key, used by the central verifier.
-    #[cfg(test)]
-    pub(crate) fn hs256_encoding_key_for_tests(&self) -> &EncodingKey {
-        &self.hs256_encoding_key
-    }
-
     pub(crate) fn hs256_decoding_key(&self) -> &DecodingKey {
         &self.hs256_decoding_key
     }

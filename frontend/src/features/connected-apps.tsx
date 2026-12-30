@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Alert, Button, ConfirmDialog, Empty, Panel, PanelBody, PanelHead, Pill } from '../components/r-ui';
-import { ApiError } from '../lib/api-error';
+import { errorText, isApiError } from '../lib/api-error';
 import { ConnectorGrant, listConnectorGrants, revokeConnectorGrant } from '../lib/connector-api';
 import type { AccessRequest } from './device-access-editor';
 
@@ -16,10 +16,6 @@ function describeAccess(access: AccessRequest): string {
         .join(' · ');
 }
 
-function errorMessage(err: unknown): string {
-    return err instanceof Error ? err.message : String(err);
-}
-
 /** Apps connected to Rise through the MCP connector, each revocable (ADR-0007 §5). */
 export function ConnectedApps() {
     const [grants, setGrants] = useState<ConnectorGrant[] | null>(null);
@@ -33,11 +29,11 @@ export function ConnectedApps() {
             setError(null);
         } catch (err) {
             // A Rise install without the connector has no such API: show nothing.
-            if (err instanceof ApiError && err.status === 404) {
+            if (isApiError(err, 404)) {
                 setGrants([]);
                 return;
             }
-            setError(errorMessage(err));
+            setError(errorText(err));
         }
     }, []);
 
@@ -53,7 +49,7 @@ export function ConnectedApps() {
             setRevoking(null);
             await load();
         } catch (err) {
-            setError(errorMessage(err));
+            setError(errorText(err));
         } finally {
             setBusy(false);
         }

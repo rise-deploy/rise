@@ -8,14 +8,12 @@
 //! cache's lifetime.
 
 use super::consent::ApprovedGrant;
-use super::grants::is_expired;
 use super::{hash_secret, no_store, pkce_matches, random_secret, OAuthError};
 use crate::db::connector_authorizations;
 use crate::db::connector_grants::{self, ConnectorGrant, NewConnectorGrant, RefreshOutcome};
 use crate::server::auth::user_identity::SessionRejection;
 use crate::server::client_ip::ClientIp;
 use crate::server::connector::resource_url;
-use crate::server::rate_limit::ConnectorEndpoint;
 use crate::server::state::AppState;
 use axum::extract::rejection::FormRejection;
 use axum::extract::State;
@@ -46,27 +44,15 @@ struct TokenResponse {
     scope: &'static str,
 }
 
-/// Count the request against the IP rate limit; the `Retry-After` seconds when
-/// it is over.
-async fn rate_limit(state: &AppState, client_ip: &ClientIp) -> Result<(), u64> {
-    state
-        .connector
-        .rate_limiter
-        .hit(ConnectorEndpoint::Token, &client_ip.rate_limit_key())
-        .await
-        .inspect_err(|_| tracing::warn!(ip = %client_ip, "Connector token endpoint rate limited"))
-}
-
 /// `POST /oauth/token`
 pub async fn token(
     State(state): State<AppState>,
     client_ip: ClientIp,
     form: Result<Form<TokenRequest>, FormRejection>,
 ) -> Response {
-    if !state.mcp_settings.enabled {
-        return StatusCode::NOT_FOUND.into_response();
-    }
-    if let Err(retry_after) = rate_limit(&state, &client_ip).await {
+    let ip = client_ip.rate_limit_key();
+    let limited = state.connector.rate_limiter.token(&ip);
+    if let Err(retry_after) = limited.await {
         return OAuthError::rate_limited(retry_after);
     }
     let Form(request) = match form {
@@ -240,12 +226,6 @@ async fn refresh(state: &AppState, request: &TokenRequest) -> Result<Response, O
             "The refresh token was issued to another client",
         ));
     }
-    if is_expired(&grant, &state.mcp_settings) {
-        revoke_grant(state, grant.id).await;
-        return Err(OAuthError::invalid_grant(
-            "The grant has expired; connect again",
-        ));
-    }
     if let Err(e) = check_live(state, &grant.subject, grant.rise_uid, grant.identity_uid).await {
         revoke_grant(state, grant.id).await;
         return Err(e);
@@ -330,10 +310,9 @@ pub async fn revoke(
     client_ip: ClientIp,
     form: Result<Form<RevokeRequest>, FormRejection>,
 ) -> Response {
-    if !state.mcp_settings.enabled {
-        return StatusCode::NOT_FOUND.into_response();
-    }
-    if let Err(retry_after) = rate_limit(&state, &client_ip).await {
+    let ip = client_ip.rate_limit_key();
+    let limited = state.connector.rate_limiter.token(&ip);
+    if let Err(retry_after) = limited.await {
         return OAuthError::rate_limited(retry_after);
     }
     let token = match form {

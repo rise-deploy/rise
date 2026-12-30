@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM connector_refresh_tokens WHERE rotated_at < NOW() - INTERVAL '1 day'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "eb0831941fe4ca34753662fb26cb821fb6d04306b1a74363cbb07ac5db6a1af4"
+}

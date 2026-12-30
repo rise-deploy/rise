@@ -5,9 +5,9 @@
 //! secret exists, never its value: this is how the MCP connector sets
 //! secrets the model must not see (ADR-0007 §8).
 
-use super::handlers::store_project_env_var;
+use super::handlers::{environment_id, store_project_env_var};
 use super::models::EnvVarResponse;
-use crate::db::{env_vars as db_env_vars, environments as db_environments, projects};
+use crate::db::{env_vars as db_env_vars, projects};
 use crate::server::auth::context::AuthContext;
 use crate::server::error::{ServerError, ServerErrorExt};
 use crate::server::project::handlers::ensure_project_access_or_admin;
@@ -16,32 +16,37 @@ use axum::extract::{Path, Query, State};
 use axum::Json;
 use base64::Engine;
 use rand::{Rng, RngExt};
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 /// How a generated secret looks.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum SecretFormat {
-    /// `length` random bytes (16–128), encoded.
+    /// Random bytes, encoded.
     Bytes {
+        /// 16 to 128 bytes. Default 32.
         #[serde(default = "default_bytes_length")]
         length: usize,
+        /// Default `base64url`.
         #[serde(default)]
         encoding: ByteEncoding,
     },
     /// A random (v4) UUID.
     Uuid,
-    /// `length` characters (12–128) from `charset`.
+    /// A password.
     Password {
+        /// 12 to 128 characters. Default 32.
         #[serde(default = "default_password_length")]
         length: usize,
+        /// Default `alphanumeric`.
         #[serde(default)]
         charset: Charset,
     },
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ByteEncoding {
     Hex,
@@ -50,7 +55,7 @@ pub enum ByteEncoding {
     Base64url,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum Charset {
     #[default]
@@ -160,16 +165,7 @@ pub async fn generate_project_secret(
     ensure_project_access_or_admin(&state, user, &project).await?;
 
     let environment = params.get("environment").map(String::as_str);
-    let environment_id = match environment {
-        Some(name) => Some(
-            db_environments::find_by_name(&state.db_pool, project.id, name)
-                .await
-                .internal_err("Failed to find environment")?
-                .ok_or_else(|| ServerError::not_found(format!("Environment '{name}' not found")))?
-                .id,
-        ),
-        None => None,
-    };
+    let environment_id = environment_id(&state.db_pool, project.id, environment).await?;
     let existing =
         db_env_vars::get_project_env_var(&state.db_pool, project.id, &key, environment_id)
             .await

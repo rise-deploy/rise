@@ -73,10 +73,6 @@ pub enum SessionClient {
     Browser,
     /// The CLI, signed in through the PKCE code flow or the device flow.
     Cli,
-    /// An MCP connector acting under a grant (ADR-0007). Never carried by a
-    /// signed session: the connector's own token is a [`ConnectorClaims`], and
-    /// the server marks requests it dispatches for a grant with this client.
-    Connector,
 }
 
 /// An MCP connector's access token (ADR-0007 §6), RS256 with the

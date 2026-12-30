@@ -6,7 +6,7 @@ use super::{deployment_path, principal, respond, RiseMcp};
 use crate::db::connector_grants;
 use crate::server::auth::session_scope::compile_grant;
 use crate::server::connector::auth::ConnectorPrincipal;
-use crate::server::connector::dispatch::{query, segment, ApiError};
+use crate::server::connector::dispatch::{env_var_path, query, segment, ApiError};
 use crate::server::env_vars::generate::SecretFormat;
 use axum::http::{Method, StatusCode};
 use rise_backend_auth::session_scope::{AccessRequest, Grant, Preset};
@@ -106,57 +106,10 @@ pub struct GenerateSecretArgs {
     pub environment: Option<String>,
     /// What to generate. Default: 32 random bytes, base64url.
     #[serde(default)]
-    pub format: Option<SecretFormatArg>,
+    pub format: Option<SecretFormat>,
     /// Replace an existing variable (rotates the secret for the next deployment).
     #[serde(default)]
     pub overwrite: bool,
-}
-
-/// A generated secret's format.
-#[derive(Debug, Deserialize, JsonSchema)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum SecretFormatArg {
-    /// Random bytes, encoded.
-    Bytes {
-        /// 16 to 128 bytes. Default 32.
-        #[serde(default)]
-        length: Option<usize>,
-        /// `hex`, `base64` or `base64url` (default).
-        #[serde(default)]
-        encoding: Option<String>,
-    },
-    /// A random UUID.
-    Uuid,
-    /// A password.
-    Password {
-        /// 12 to 128 characters. Default 32.
-        #[serde(default)]
-        length: Option<usize>,
-        /// `alphanumeric` (default) or `ascii-printable`.
-        #[serde(default)]
-        charset: Option<String>,
-    },
-}
-
-impl SecretFormatArg {
-    fn to_format(&self) -> Result<SecretFormat, ApiError> {
-        let mut value = serde_json::to_value(match self {
-            Self::Bytes { length, encoding } => {
-                json!({"kind": "bytes", "length": length, "encoding": encoding})
-            }
-            Self::Uuid => json!({"kind": "uuid"}),
-            Self::Password { length, charset } => {
-                json!({"kind": "password", "length": length, "charset": charset})
-            }
-        })
-        .unwrap_or_default();
-        // Absent fields take the format's defaults.
-        if let Some(object) = value.as_object_mut() {
-            object.retain(|_, v| !v.is_null());
-        }
-        serde_json::from_value(value)
-            .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, format!("Invalid format: {e}")))
-    }
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -201,10 +154,6 @@ pub struct RollbackArgs {
     /// The earlier deployment to restore. It must have been healthy before,
     /// in the environment it is restored to.
     pub deployment_id: String,
-}
-
-fn bad_request(message: impl Into<String>) -> ApiError {
-    ApiError::new(StatusCode::BAD_REQUEST, message)
 }
 
 /// `body` with `None` fields left out.
@@ -254,30 +203,31 @@ impl RiseMcp {
         Parameters(args): Parameters<UpdateProjectArgs>,
     ) -> Result<CallToolResult, ErrorData> {
         let principal = principal(&parts)?;
-        let result = async {
-            let project = segment("project", &args.project)?;
-            let source_url = args.source_url.map(|url| {
-                if url.is_empty() {
-                    Value::Null
-                } else {
-                    json!(url)
-                }
-            });
-            let body = compact(&[
-                ("access_class", args.access_class.map(Value::from)),
-                ("source_url", source_url),
-            ]);
-            self.dispatcher
-                .call(
-                    &principal,
-                    Method::PUT,
-                    &format!("/projects/{project}"),
-                    Some(body),
-                )
-                .await
-        }
-        .await;
-        respond(result)
+        respond(
+            async {
+                let project = segment("project", &args.project)?;
+                let source_url = args.source_url.map(|url| {
+                    if url.is_empty() {
+                        Value::Null
+                    } else {
+                        json!(url)
+                    }
+                });
+                let body = compact(&[
+                    ("access_class", args.access_class.map(Value::from)),
+                    ("source_url", source_url),
+                ]);
+                self.dispatcher
+                    .call(
+                        &principal,
+                        Method::PUT,
+                        &format!("/projects/{project}"),
+                        Some(body),
+                    )
+                    .await
+            }
+            .await,
+        )
     }
 
     #[tool(
@@ -295,28 +245,29 @@ impl RiseMcp {
         Parameters(args): Parameters<EnvironmentArgs>,
     ) -> Result<CallToolResult, ErrorData> {
         let principal = principal(&parts)?;
-        let result = async {
-            let project = segment("project", &args.project)?;
-            let body = compact(&[
-                ("name", Some(json!(args.environment))),
-                ("is_production", args.is_production.map(Value::from)),
-                ("color", args.color.map(Value::from)),
-                (
-                    "primary_deployment_group",
-                    args.primary_deployment_group.map(Value::from),
-                ),
-            ]);
-            self.dispatcher
-                .call(
-                    &principal,
-                    Method::POST,
-                    &format!("/projects/{project}/environments"),
-                    Some(body),
-                )
-                .await
-        }
-        .await;
-        respond(result)
+        respond(
+            async {
+                let project = segment("project", &args.project)?;
+                let body = compact(&[
+                    ("name", Some(json!(args.environment))),
+                    ("is_production", args.is_production.map(Value::from)),
+                    ("color", args.color.map(Value::from)),
+                    (
+                        "primary_deployment_group",
+                        args.primary_deployment_group.map(Value::from),
+                    ),
+                ]);
+                self.dispatcher
+                    .call(
+                        &principal,
+                        Method::POST,
+                        &format!("/projects/{project}/environments"),
+                        Some(body),
+                    )
+                    .await
+            }
+            .await,
+        )
     }
 
     #[tool(
@@ -334,28 +285,29 @@ impl RiseMcp {
         Parameters(args): Parameters<EnvironmentArgs>,
     ) -> Result<CallToolResult, ErrorData> {
         let principal = principal(&parts)?;
-        let result = async {
-            let project = segment("project", &args.project)?;
-            let environment = segment("environment", &args.environment)?;
-            let body = compact(&[
-                ("is_production", args.is_production.map(Value::from)),
-                ("color", args.color.map(Value::from)),
-                (
-                    "primary_deployment_group",
-                    args.primary_deployment_group.map(Value::from),
-                ),
-            ]);
-            self.dispatcher
-                .call(
-                    &principal,
-                    Method::PATCH,
-                    &format!("/projects/{project}/environments/{environment}"),
-                    Some(body),
-                )
-                .await
-        }
-        .await;
-        respond(result)
+        respond(
+            async {
+                let project = segment("project", &args.project)?;
+                let environment = segment("environment", &args.environment)?;
+                let body = compact(&[
+                    ("is_production", args.is_production.map(Value::from)),
+                    ("color", args.color.map(Value::from)),
+                    (
+                        "primary_deployment_group",
+                        args.primary_deployment_group.map(Value::from),
+                    ),
+                ]);
+                self.dispatcher
+                    .call(
+                        &principal,
+                        Method::PATCH,
+                        &format!("/projects/{project}/environments/{environment}"),
+                        Some(body),
+                    )
+                    .await
+            }
+            .await,
+        )
     }
 
     #[tool(
@@ -375,24 +327,20 @@ impl RiseMcp {
         Parameters(args): Parameters<SetEnvVarArgs>,
     ) -> Result<CallToolResult, ErrorData> {
         let principal = principal(&parts)?;
-        let result = async {
-            let path = format!(
-                "/projects/{}/env/{}{}",
-                segment("project", &args.project)?,
-                segment("key", &args.key)?,
-                query(&[("environment", args.environment.as_deref())])
-            );
-            self.dispatcher
-                .call(
-                    &principal,
-                    Method::PUT,
-                    &path,
-                    Some(json!({"value": args.value, "is_secret": args.secret})),
-                )
-                .await
-        }
-        .await;
-        respond(result)
+        respond(
+            async {
+                let path = env_var_path(&args.project, &args.key, "", args.environment.as_deref())?;
+                self.dispatcher
+                    .call(
+                        &principal,
+                        Method::PUT,
+                        &path,
+                        Some(json!({"value": args.value, "is_secret": args.secret})),
+                    )
+                    .await
+            }
+            .await,
+        )
     }
 
     #[tool(
@@ -411,20 +359,16 @@ impl RiseMcp {
         Parameters(args): Parameters<EnvVarArgs>,
     ) -> Result<CallToolResult, ErrorData> {
         let principal = principal(&parts)?;
-        let result = async {
-            let path = format!(
-                "/projects/{}/env/{}{}",
-                segment("project", &args.project)?,
-                segment("key", &args.key)?,
-                query(&[("environment", args.environment.as_deref())])
-            );
-            self.dispatcher
-                .call(&principal, Method::DELETE, &path, None::<()>)
-                .await
-                .map(|_| json!({"deleted": args.key}))
-        }
-        .await;
-        respond(result)
+        respond(
+            async {
+                let path = env_var_path(&args.project, &args.key, "", args.environment.as_deref())?;
+                self.dispatcher
+                    .call(&principal, Method::DELETE, &path, None::<()>)
+                    .await
+                    .map(|_| json!({"deleted": args.key}))
+            }
+            .await,
+        )
     }
 
     #[tool(
@@ -445,28 +389,26 @@ impl RiseMcp {
         Parameters(args): Parameters<GenerateSecretArgs>,
     ) -> Result<CallToolResult, ErrorData> {
         let principal = principal(&parts)?;
-        let result = async {
-            let format = match &args.format {
-                Some(format) => format.to_format()?,
-                None => SecretFormat::default(),
-            };
-            let path = format!(
-                "/projects/{}/env/{}/generate{}",
-                segment("project", &args.project)?,
-                segment("key", &args.key)?,
-                query(&[("environment", args.environment.as_deref())])
-            );
-            self.dispatcher
-                .call(
-                    &principal,
-                    Method::POST,
-                    &path,
-                    Some(json!({"format": format, "overwrite": args.overwrite})),
-                )
-                .await
-        }
-        .await;
-        respond(result)
+        respond(
+            async {
+                let format = args.format.unwrap_or_default();
+                let path = env_var_path(
+                    &args.project,
+                    &args.key,
+                    "/generate",
+                    args.environment.as_deref(),
+                )?;
+                self.dispatcher
+                    .call(
+                        &principal,
+                        Method::POST,
+                        &path,
+                        Some(json!({"format": format, "overwrite": args.overwrite})),
+                    )
+                    .await
+            }
+            .await,
+        )
     }
 
     #[tool(
@@ -484,18 +426,19 @@ impl RiseMcp {
         Parameters(args): Parameters<ServiceAccountArgs>,
     ) -> Result<CallToolResult, ErrorData> {
         let principal = principal(&parts)?;
-        let result = async {
-            let path = self
-                .dispatcher
-                .service_account_path(&principal, &args.project, &args.service_account)
-                .await?;
-            self.dispatcher
-                .call(&principal, Method::DELETE, &path, None::<()>)
-                .await
-                .map(|_| json!({"deleted": args.service_account}))
-        }
-        .await;
-        respond(result)
+        respond(
+            async {
+                let path = self
+                    .dispatcher
+                    .service_account_path(&principal, &args.project, &args.service_account)
+                    .await?;
+                self.dispatcher
+                    .call(&principal, Method::DELETE, &path, None::<()>)
+                    .await
+                    .map(|_| json!({"deleted": args.service_account}))
+            }
+            .await,
+        )
     }
 
     #[tool(
@@ -514,22 +457,23 @@ impl RiseMcp {
         Parameters(args): Parameters<DomainArgs>,
     ) -> Result<CallToolResult, ErrorData> {
         let principal = principal(&parts)?;
-        let result = async {
-            let project = segment("project", &args.project)?;
-            self.dispatcher
-                .call(
-                    &principal,
-                    Method::POST,
-                    &format!("/projects/{project}/domains"),
-                    Some(compact(&[
-                        ("domain", Some(json!(args.domain))),
-                        ("environment", args.environment.map(Value::from)),
-                    ])),
-                )
-                .await
-        }
-        .await;
-        respond(result)
+        respond(
+            async {
+                let project = segment("project", &args.project)?;
+                self.dispatcher
+                    .call(
+                        &principal,
+                        Method::POST,
+                        &format!("/projects/{project}/domains"),
+                        Some(compact(&[
+                            ("domain", Some(json!(args.domain))),
+                            ("environment", args.environment.map(Value::from)),
+                        ])),
+                    )
+                    .await
+            }
+            .await,
+        )
     }
 
     #[tool(
@@ -547,19 +491,20 @@ impl RiseMcp {
         Parameters(args): Parameters<DomainArgs>,
     ) -> Result<CallToolResult, ErrorData> {
         let principal = principal(&parts)?;
-        let result = async {
-            let path = format!(
-                "/projects/{}/domains/{}",
-                segment("project", &args.project)?,
-                segment("domain", &args.domain)?
-            );
-            self.dispatcher
-                .call(&principal, Method::DELETE, &path, None::<()>)
-                .await
-                .map(|_| json!({"removed": args.domain}))
-        }
-        .await;
-        respond(result)
+        respond(
+            async {
+                let path = format!(
+                    "/projects/{}/domains/{}",
+                    segment("project", &args.project)?,
+                    segment("domain", &args.domain)?
+                );
+                self.dispatcher
+                    .call(&principal, Method::DELETE, &path, None::<()>)
+                    .await
+                    .map(|_| json!({"removed": args.domain}))
+            }
+            .await,
+        )
     }
 
     #[tool(
@@ -577,17 +522,18 @@ impl RiseMcp {
         Parameters(args): Parameters<StopDeploymentArgs>,
     ) -> Result<CallToolResult, ErrorData> {
         let principal = principal(&parts)?;
-        let result = async {
-            let path = format!(
-                "{}/stop",
-                deployment_path(&args.project, &args.deployment_id)?
-            );
-            self.dispatcher
-                .call(&principal, Method::POST, &path, None::<()>)
-                .await
-        }
-        .await;
-        respond(result)
+        respond(
+            async {
+                let path = format!(
+                    "{}/stop",
+                    deployment_path(&args.project, &args.deployment_id)?
+                );
+                self.dispatcher
+                    .call(&principal, Method::POST, &path, None::<()>)
+                    .await
+            }
+            .await,
+        )
     }
 
     #[tool(
@@ -605,18 +551,19 @@ impl RiseMcp {
         Parameters(args): Parameters<StopGroupArgs>,
     ) -> Result<CallToolResult, ErrorData> {
         let principal = principal(&parts)?;
-        let result = async {
-            let path = format!(
-                "/projects/{}/deployments/stop{}",
-                segment("project", &args.project)?,
-                query(&[("group", Some(args.group.as_str()))])
-            );
-            self.dispatcher
-                .call(&principal, Method::POST, &path, None::<()>)
-                .await
-        }
-        .await;
-        respond(result)
+        respond(
+            async {
+                let path = format!(
+                    "/projects/{}/deployments/stop{}",
+                    segment("project", &args.project)?,
+                    query(&[("group", Some(args.group.as_str()))])
+                );
+                self.dispatcher
+                    .call(&principal, Method::POST, &path, None::<()>)
+                    .await
+            }
+            .await,
+        )
     }
 
     #[tool(
@@ -636,32 +583,33 @@ impl RiseMcp {
         Parameters(args): Parameters<RollbackArgs>,
     ) -> Result<CallToolResult, ErrorData> {
         let principal = principal(&parts)?;
-        let result = async {
-            let source = self
-                .dispatcher
-                .get(
-                    &principal,
-                    &deployment_path(&args.project, &args.deployment_id)?,
-                )
-                .await?;
-            // Restore into the source's own environment and group: anything
-            // else would be a promotion, which needs `deploy`.
-            self.dispatcher
-                .call(
-                    &principal,
-                    Method::POST,
-                    "/deployments",
-                    Some(compact(&[
-                        ("project", Some(json!(args.project))),
-                        ("from_deployment", Some(json!(args.deployment_id))),
-                        ("environment", source.get("environment").cloned()),
-                        ("group", source.get("deployment_group").cloned()),
-                    ])),
-                )
-                .await
-        }
-        .await;
-        respond(result)
+        respond(
+            async {
+                let source = self
+                    .dispatcher
+                    .get(
+                        &principal,
+                        &deployment_path(&args.project, &args.deployment_id)?,
+                    )
+                    .await?;
+                // Restore into the source's own environment and group: anything
+                // else would be a promotion, which needs `deploy`.
+                self.dispatcher
+                    .call(
+                        &principal,
+                        Method::POST,
+                        "/deployments",
+                        Some(compact(&[
+                            ("project", Some(json!(args.project))),
+                            ("from_deployment", Some(json!(args.deployment_id))),
+                            ("environment", source.get("environment").cloned()),
+                            ("group", source.get("deployment_group").cloned()),
+                        ])),
+                    )
+                    .await
+            }
+            .await,
+        )
     }
 }
 
@@ -676,7 +624,7 @@ impl RiseMcp {
             None => json!({"user": live.user.id.to_string()}),
             Some(owner) => {
                 let team = owner.strip_prefix("team:").ok_or_else(|| {
-                    bad_request("A connector creates projects for the user or `team:<name>`")
+                    ApiError::invalid("A connector creates projects for the user or `team:<name>`")
                 })?;
                 let teams = self.dispatcher.get(principal, "/teams").await?;
                 let id = teams
@@ -743,16 +691,12 @@ impl RiseMcp {
         if live.grant.authorization_details.is_none() {
             return Ok(());
         }
-        let internal = |e: anyhow::Error| {
-            tracing::error!("Connector grant update failed: {e:?}");
-            ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal error")
-        };
         let preset: Preset = live
             .grant
             .create_projects
             .as_deref()
             .and_then(|name| serde_json::from_value(json!(name)).ok())
-            .ok_or_else(|| bad_request("This connection may not create projects"))?;
+            .ok_or_else(|| ApiError::invalid("This connection may not create projects"))?;
         let request = AccessRequest::Restricted {
             grants: vec![Grant {
                 project: project.to_string(),
@@ -762,13 +706,12 @@ impl RiseMcp {
             }],
         };
         let added = compile_grant(&self.state, &live.user, &request)
-            .await
-            .map_err(|e| ApiError::new(e.status, e.message))?
+            .await?
             .unwrap_or_default();
         for _ in 0..GRANT_UPDATE_ATTEMPTS {
             let grant = connector_grants::find(&self.state.db_pool, live.grant.id)
                 .await
-                .map_err(internal)?
+                .map_err(ApiError::internal)?
                 .ok_or_else(|| {
                     ApiError::new(StatusCode::UNAUTHORIZED, "The connection was revoked")
                 })?;
@@ -784,7 +727,7 @@ impl RiseMcp {
                 &Value::Array(details),
             )
             .await
-            .map_err(internal)?
+            .map_err(ApiError::internal)?
             {
                 self.state.connector.grants.invalidate(grant.id).await;
                 return Ok(());

@@ -62,17 +62,28 @@ async fn resolve_environment_id(
     project_id: uuid::Uuid,
     params: &HashMap<String, String>,
 ) -> Result<Option<uuid::Uuid>, ServerError> {
-    if let Some(env_name) = params.get("environment") {
-        let env = db_environments::find_by_name(pool, project_id, env_name)
-            .await
-            .internal_err("Failed to find environment")?
-            .ok_or_else(|| {
-                ServerError::not_found(format!("Environment '{}' not found", env_name))
-            })?;
-        Ok(Some(env.id))
-    } else {
-        Ok(None)
-    }
+    environment_id(
+        pool,
+        project_id,
+        params.get("environment").map(String::as_str),
+    )
+    .await
+}
+
+/// The ID of `project_id`'s environment `name`, if one is named.
+pub(crate) async fn environment_id(
+    pool: &sqlx::PgPool,
+    project_id: uuid::Uuid,
+    name: Option<&str>,
+) -> Result<Option<uuid::Uuid>, ServerError> {
+    let Some(name) = name else {
+        return Ok(None);
+    };
+    let env = db_environments::find_by_name(pool, project_id, name)
+        .await
+        .internal_err("Failed to find environment")?
+        .ok_or_else(|| ServerError::not_found(format!("Environment '{name}' not found")))?;
+    Ok(Some(env.id))
 }
 
 /// Set or update a project environment variable
@@ -139,16 +150,7 @@ pub(crate) async fn store_project_env_var(
         ));
     }
 
-    let environment_id = match environment {
-        Some(name) => Some(
-            db_environments::find_by_name(&state.db_pool, project.id, name)
-                .await
-                .internal_err("Failed to find environment")?
-                .ok_or_else(|| ServerError::not_found(format!("Environment '{name}' not found")))?
-                .id,
-        ),
-        None => None,
-    };
+    let environment_id = environment_id(&state.db_pool, project.id, environment).await?;
 
     // Encrypt the value if it's a secret
     let value_to_store = if is_secret {

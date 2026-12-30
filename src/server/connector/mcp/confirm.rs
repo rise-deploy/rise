@@ -48,7 +48,7 @@ fn retry_of(state: RequestState, responses: InputResponses) -> Option<Result<Ret
     Some(
         state
             .parse()
-            .map_err(|_| ApiError::new(StatusCode::BAD_REQUEST, "Invalid request state"))
+            .map_err(|_| ApiError::invalid("Invalid request state"))
             .map(|id| Retry {
                 id,
                 answer: responses
@@ -302,8 +302,7 @@ impl RiseMcp {
             }
             let device = DeviceFlow::new(&self.state)
                 .lookup(None, None, &args.user_code)
-                .await
-                .map_err(|e| ApiError::new(e.status, e.message))?;
+                .await?;
             Ok(Action::CliLogin {
                 user_code: device.user_code,
             })
@@ -406,20 +405,15 @@ impl RiseMcp {
             let id: Uuid = args
                 .confirmation_id
                 .parse()
-                .map_err(|_| ApiError::new(StatusCode::BAD_REQUEST, "Invalid confirmation id"))?;
+                .map_err(|_| ApiError::invalid("Invalid confirmation id"))?;
             let status = confirm::status(&self.state, principal.0.grant.id, id)
                 .await
-                .map_err(internal)?;
+                .map_err(ApiError::internal)?;
             Ok(serde_json::to_value(status).unwrap_or_default())
         }
         .await;
         respond(result)
     }
-}
-
-fn internal(e: anyhow::Error) -> ApiError {
-    tracing::error!("Connector confirmation failed: {e:?}");
-    ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal error")
 }
 
 impl RiseMcp {
@@ -438,7 +432,7 @@ impl RiseMcp {
         };
         let id = match confirm::create(&self.state, principal.0.grant.id, &action).await {
             Ok(id) => id,
-            Err(e) => return complete(Err(internal(e))),
+            Err(e) => return complete(Err(ApiError::internal(e))),
         };
         let url = confirm::confirmation_url(&self.state.public_url, id);
         if !elicits_urls(ctx) {
@@ -472,7 +466,7 @@ impl RiseMcp {
             let grant = principal.0.grant.id;
             match confirm::action_for_grant(&self.state, grant, retry.id)
                 .await
-                .map_err(internal)?
+                .map_err(ApiError::internal)?
             {
                 None => {
                     return Err(ApiError::new(
@@ -494,13 +488,13 @@ impl RiseMcp {
             ) {
                 confirm::decline(&self.state, retry.id)
                     .await
-                    .map_err(internal)?;
+                    .map_err(ApiError::internal)?;
             }
             let mut waited = Duration::ZERO;
             let status = loop {
                 let status = confirm::status(&self.state, grant, retry.id)
                     .await
-                    .map_err(internal)?;
+                    .map_err(ApiError::internal)?;
                 let undecided = matches!(status.status.as_str(), "pending" | "executing");
                 if !undecided || waited >= DECISION_WAIT {
                     break status;
