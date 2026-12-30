@@ -1,3 +1,4 @@
+pub mod cli;
 pub mod routes;
 
 use std::path::{Component, Path, PathBuf};

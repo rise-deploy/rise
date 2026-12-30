@@ -299,6 +299,7 @@ mod tests {
             jwt_expiry_seconds: 86400,
             static_dir: None,
             docs_dir: Some(docs_dir),
+            cli_dir: None,
             ssrf: Default::default(),
             oauth_rate_limit: OAuthRateLimitSettings::default(),
             workload_token_rate_limit: Default::default(),

@@ -4,6 +4,10 @@ on:
   pull_request:
     branches:
       - develop
+    # `labeled`: adding `e2e` or `image` to a PR starts a run that builds them.
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
+  # A manual run builds and tests everything, like a develop push.
+  workflow_dispatch:
   push:
     branches:
       - develop
@@ -60,6 +64,8 @@ jobs:
       short_sha: ${{ steps.meta.outputs.short_sha }}
       is_trusted_pr: ${{ steps.meta.outputs.is_trusted_pr }}
       should_publish: ${{ steps.meta.outputs.should_publish }}
+      build_image: ${{ steps.scope.outputs.build_image }}
+      run_e2e: ${{ steps.scope.outputs.run_e2e }}
       latest_stable: ${{ steps.tags.outputs.latest_stable }}
     steps:
       - name: Checkout repository
@@ -113,7 +119,7 @@ jobs:
           fi
 
           should_publish="false"
-          if [[ "${GITHUB_EVENT_NAME}" == "push" ]]; then
+          if [[ "${GITHUB_EVENT_NAME}" == "push" || "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
             should_publish="true"
           elif [[ "${GITHUB_EVENT_NAME}" == "pull_request" && "${is_trusted_pr}" == "true" ]]; then
             should_publish="true"
@@ -130,6 +136,34 @@ jobs:
           echo "Short SHA: ${short_sha}"
           echo "Is Trusted PR: ${is_trusted_pr}"
           echo "Should Publish: ${should_publish}"
+
+      # Images and E2E are opt-in on pull requests: the `e2e` label runs both,
+      # `image` builds the image alone, and a PR that changes how the image is
+      # built builds it to prove it still does. Pushes and manual runs do all.
+      - name: Decide what this run builds
+        id: scope
+        shell: bash
+        env:
+          LABEL_E2E: ${{ contains(github.event.pull_request.labels.*.name, 'e2e') }}
+          LABEL_IMAGE: ${{ contains(github.event.pull_request.labels.*.name, 'image') }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_EVENT_NAME}" != "pull_request" ]]; then
+            build_image="true"
+            run_e2e="true"
+          else
+            run_e2e="${LABEL_E2E}"
+            build_image="${LABEL_E2E}"
+            if [[ "${LABEL_IMAGE}" == "true" ]] \
+              || grep -qE '^(Dockerfile|\.dockerignore)$' < <(git diff --name-only "${BASE_SHA}...HEAD"); then
+              build_image="true"
+            fi
+          fi
+          echo "build_image=${build_image}" >> "$GITHUB_OUTPUT"
+          echo "run_e2e=${run_e2e}" >> "$GITHUB_OUTPUT"
+          echo "Build image: ${build_image}"
+          echo "Run E2E: ${run_e2e}"
 
 # ==========================================================================
 # Stage 1 · Quality — lint, schemas, unit tests (parallel, off prepare)
@@ -409,6 +443,7 @@ jobs:
 
   package-image-arch:
     name: Build / Image (${{ matrix.arch }})
+    if: needs.prepare.outputs.build_image == 'true'
     runs-on: ${{ matrix.runner }}
     # Builds in parallel with the quality gates to keep the image (and therefore
     # all e2e) off the critical path. It only *publishes* when should_publish,
@@ -492,6 +527,7 @@ jobs:
 
   package-image:
     name: Build / Image manifest
+    if: needs.prepare.outputs.build_image == 'true'
     runs-on: blacksmith
     needs:
       - prepare
@@ -604,7 +640,7 @@ jobs:
           helm push "$chart_file" "oci://${{ env.CHART_REGISTRY }}"
 
 # ==========================================================================
-# Stage 3 · E2E — gated on a green build (develop pushes / trusted PRs)
+# Stage 3 · E2E — develop pushes, manual runs, and PRs labeled `e2e`
 # ==========================================================================
 
   # Compile the rise-e2e harness once and hand the binary to the harness jobs
@@ -614,6 +650,7 @@ jobs:
   # ubuntu-latest; the binary itself links only libc.
   e2e-harness-build:
     name: E2E / harness build
+    if: needs.prepare.outputs.run_e2e == 'true'
     runs-on: ubuntu-latest
     needs: prepare
     timeout-minutes: 30
@@ -640,6 +677,7 @@ jobs:
 
   e2e-build:
     name: E2E / build backends
+    if: needs.prepare.outputs.run_e2e == 'true'
     # ubuntu-latest (26.04) runs Docker with the containerd image store, where
     # pack's export to the daemon fails to read base layers in the proxy build
     # (buildpacks/pack#2272). Move to ubuntu-latest once pack handles it.
@@ -669,6 +707,7 @@ jobs:
 
   e2e-compose:
     name: E2E / Compose
+    if: needs.prepare.outputs.run_e2e == 'true'
     runs-on: ubuntu-latest
     needs: prepare
     timeout-minutes: 30
@@ -694,9 +733,10 @@ jobs:
   # The documented AWS install (modules/rise-aws + modules/rise-ecs) applied,
   # re-planned, permission-probed and destroyed against Floci, a local AWS
   # emulator. Needs no credentials and no published image, so unlike the ECS
-  # suite (e2e-ecs.yml) it runs on every pull request, forks included.
+  # suite (e2e-ecs.yml) it runs on labeled pull requests from forks too.
   e2e-aws-install:
     name: E2E / AWS install (Floci)
+    if: needs.prepare.outputs.run_e2e == 'true'
     runs-on: ubuntu-latest
     needs:
       - prepare
@@ -748,7 +788,7 @@ jobs:
   e2e-docker:
     name: E2E / Docker
     runs-on: ubuntu-latest
-    if: (github.event_name == 'push' && github.ref == 'refs/heads/develop') || (github.event_name == 'pull_request' && needs.prepare.outputs.is_trusted_pr == 'true')
+    if: needs.prepare.outputs.run_e2e == 'true' && github.ref_type != 'tag' && needs.prepare.outputs.should_publish == 'true'
     needs:
       - prepare
       - package-image
@@ -777,7 +817,7 @@ jobs:
   e2e-minikube-harness:
     name: E2E / Minikube
     runs-on: ubuntu-latest
-    if: (github.event_name == 'push' && github.ref == 'refs/heads/develop') || (github.event_name == 'pull_request' && needs.prepare.outputs.is_trusted_pr == 'true')
+    if: needs.prepare.outputs.run_e2e == 'true' && github.ref_type != 'tag' && needs.prepare.outputs.should_publish == 'true'
     needs:
       - prepare
       - package-image
@@ -810,7 +850,7 @@ jobs:
     # The longest single job (provisions JFrog + Vault + a cluster). Run it on
     # every develop push and on ready trusted PRs, but skip it on draft PRs to
     # keep work-in-progress feedback fast.
-    if: (github.event_name == 'push' && github.ref == 'refs/heads/develop') || (github.event_name == 'pull_request' && needs.prepare.outputs.is_trusted_pr == 'true' && github.event.pull_request.draft == false)
+    if: needs.prepare.outputs.run_e2e == 'true' && github.ref_type != 'tag' && needs.prepare.outputs.should_publish == 'true' && github.event.pull_request.draft != true
     needs:
       - prepare
       - package-image
@@ -853,8 +893,7 @@ jobs:
     runs-on: ubuntu-latest
     if: >-
       needs.prepare.outputs.latest_stable != '' &&
-      ((github.event_name == 'push' && github.ref == 'refs/heads/develop') ||
-       (github.event_name == 'pull_request' && needs.prepare.outputs.is_trusted_pr == 'true'))
+      needs.prepare.outputs.run_e2e == 'true' && github.ref_type != 'tag' && needs.prepare.outputs.should_publish == 'true'
     needs:
       - prepare
       - package-image

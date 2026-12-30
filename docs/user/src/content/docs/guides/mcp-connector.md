@@ -96,7 +96,7 @@ Rise, check what it does, and confirm or deny. A page expires after 15 minutes.
 To deploy, the agent signs in a CLI with your confirmation:
 
 1. If `rise` isn't installed, it installs the version matching your Rise
-   server with mise; the connector tells it the exact command.
+   server with `curl -fsSL https://<rise>/cli/install.sh | sh`.
 2. It runs `rise login --device --url <rise>` (optionally
    `--scope <project>=deploy`) and passes the printed code to
    `approve_cli_login`.

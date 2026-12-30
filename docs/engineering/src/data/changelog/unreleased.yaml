@@ -7,6 +7,21 @@ groups:
   - id: known-limitations
     title: Known limitations
 changes:
+  - id: cli-downloads
+    title: Rise serves the CLI and an install script
+    type: feature
+    impact: configuration
+    details: |-
+      `curl -fsSL https://<rise>/cli/install.sh | sh` installs the CLI of the
+      server's version. The image ships static Linux binaries for x86_64 and
+      aarch64 in `/var/lib/rise/cli`, served under `/cli/`, so Linux machines
+      and agents install without reaching GitHub; macOS installs from the
+      matching GitHub release. The new `server.cli_dir` setting (default:
+      `RISE_CLI_DIR`, set in the image) points at the binaries. The MCP
+      connector tells agents to use the script.
+    action: |-
+      Nothing with the image. If your ingress routes only selected paths to
+      Rise, add `/cli/`; the Helm chart's default `/` covers it.
   - id: mcp-connector
     title: MCP connector for AI agents
     type: feature
