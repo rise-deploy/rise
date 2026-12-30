@@ -2002,6 +2002,7 @@ impl AppState {
             (
                 Some(crate::server::settings::DeploymentControllerSettings::Kubernetes {
                     metacontroller_webhook_token_secret,
+                    metacontroller_webhook_token_create,
                     ..
                 }),
                 Some(kube_client),
@@ -2009,6 +2010,7 @@ impl AppState {
                 crate::server::deployment::webhook_token::WebhookTokenAuth::new(
                     kube_client.clone(),
                     metacontroller_webhook_token_secret,
+                    *metacontroller_webhook_token_create,
                 )?,
             )),
             _ => None,

@@ -57,13 +57,16 @@ COPY skills/rise-app-builder /usr/src/skills/rise-app-builder
 RUN RISE_USER_DOCS_URL=/docs node scripts/generate-llms.mjs && \
     npm run build --workspace=rise-user-docs
 
-# Stage 3: Build dependencies (cached separately from source code)
+# Stage 3: Build dependencies (cached separately from source code).
+#
+# The compiled dependencies stay in the image layer, not in a cache mount: CI
+# exports layers to the GitHub Actions cache, and exports leave out the contents
+# of cache mounts.
 FROM chef AS builder
 
 COPY --from=planner /usr/src/recipe.json recipe.json
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
-    --mount=type=cache,target=/usr/src/target,sharing=locked \
     cargo chef cook --release --all-features --recipe-path recipe.json
 
 # Copy project files
@@ -77,21 +80,22 @@ COPY .sqlx ./.sqlx
 COPY scripts/refresh-cargo-source-mtimes.sh ./scripts/refresh-cargo-source-mtimes.sh
 
 # Build the application with server features
+# target/ is removed so that this layer, which changes with every commit, holds
+# only the binary.
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
-    --mount=type=cache,target=/usr/src/target,sharing=locked \
     scripts/refresh-cargo-source-mtimes.sh && \
     SQLX_OFFLINE=true cargo build --release --all-features --bin rise && \
-    cp target/release/rise /usr/local/bin/rise
+    cp target/release/rise /usr/local/bin/rise && \
+    rm -rf target
 
-# Stage 3b: Build the CLI-only binary for the rise-cli image. Its own target
-# cache: a different feature set must not churn the server build's artifacts.
+# Stage 3b: Build the CLI-only binary for the rise-cli image. Its own stage: a
+# different feature set must not churn the server build's artifacts.
 FROM chef AS cli-builder
 
 COPY --from=planner /usr/src/recipe.json recipe.json
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
-    --mount=type=cache,id=rise-cli-target,target=/usr/src/target,sharing=locked \
     cargo chef cook --release --no-default-features --features cli --recipe-path recipe.json
 
 COPY Cargo.toml Cargo.lock ./
@@ -104,10 +108,10 @@ COPY scripts/refresh-cargo-source-mtimes.sh ./scripts/refresh-cargo-source-mtime
 
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
-    --mount=type=cache,id=rise-cli-target,target=/usr/src/target,sharing=locked \
     scripts/refresh-cargo-source-mtimes.sh && \
     SQLX_OFFLINE=true cargo build --release --no-default-features --features cli --bin rise && \
-    cp target/release/rise /usr/local/bin/rise
+    cp target/release/rise /usr/local/bin/rise && \
+    rm -rf target
 
 # Stage 4: Create the final, smaller image (match builder's Debian version)
 FROM debian:trixie-slim AS rise

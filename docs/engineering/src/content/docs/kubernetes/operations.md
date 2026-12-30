@@ -118,9 +118,9 @@ Metacontroller does not start the Rise controller until the token Secret exists,
     | kubectl apply --server-side --force-conflicts -f -
   helm upgrade ...  # Same command as before
   ```
-- **Bring your own token:** create the Secret before installing, with a `token` key of at least 32 characters, and set `metacontroller.webhookToken.secretName` if it has a different name. Rise never overwrites an existing Secret.
+- **Bring your own token:** create a Secret in the release namespace with a `token` key of at least 32 characters, and set `metacontroller.webhookToken.existingSecret` to its name. Rise then only reads the Secret, and the chart does not grant it `create` on Secrets in that namespace. Create the Secret first: until it exists, Rise logs an error and Metacontroller does not reconcile projects.
 - **Rotate:** Metacontroller reads the token when it starts the controller, so update the Secret and then restart the Metacontroller pod. Rise picks up the new token within a minute.
-- **Uninstall:** Rise, not Helm, creates the Secret, so `helm uninstall` leaves it behind.
+- **Uninstall:** `helm uninstall` leaves a Secret that Rise created behind, because it is not part of the release.
 
 ### In-transit confidentiality
 
@@ -132,7 +132,7 @@ A future alternative would be serving port 3001 over HTTPS directly, which would
 
 ### Configuration
 
-When `metacontroller.enabled: true`, the Helm chart automatically injects the metacontroller pod namespace into the Rise config via the `RISE_METACONTROLLER_POD_NAMESPACE` environment variable, and the token Secret via `RISE_METACONTROLLER_WEBHOOK_TOKEN_SECRET`. No manual configuration is needed.
+When `metacontroller.enabled: true`, the Helm chart automatically injects the metacontroller pod namespace into the Rise config via the `RISE_METACONTROLLER_POD_NAMESPACE` environment variable, and the token Secret via `RISE_METACONTROLLER_WEBHOOK_TOKEN_SECRET` and `RISE_METACONTROLLER_WEBHOOK_TOKEN_CREATE`. No manual configuration is needed.
 
 If you supply the Rise config directly, set:
 
@@ -142,8 +142,11 @@ deployment_controller:
   metacontroller_webhook_port: 3001  # Default
   metacontroller_pod_namespace: "metacontroller"  # Namespace where metacontroller pods run
   # Optional — "<namespace>/<name>" of the webhook token Secret. Your CompositeController
-  # must reference it, and Rise needs `get` and `create` on Secrets in that namespace.
+  # must reference it, and Rise needs `get` on it.
   # metacontroller_webhook_token_secret: "rise/rise-webhook-token"
+  # Optional — set to false to manage that Secret yourself. By default Rise creates it
+  # when missing, which needs `create` on Secrets in that namespace.
+  # metacontroller_webhook_token_create: true
   # Optional — defaults to "app.kubernetes.io/name=metacontroller-operator"
   # metacontroller_pod_label_selector: "app.kubernetes.io/name=metacontroller-operator"
 ```

@@ -63,7 +63,7 @@ Create the name of the service account to use
 Name of the Secret holding the Metacontroller webhook token
 */}}
 {{- define "rise.webhookTokenSecretName" -}}
-{{- .Values.metacontroller.webhookToken.secretName | default (printf "%s-webhook-token" (include "rise.fullname" . | trunc 49 | trimSuffix "-")) }}
+{{- .Values.metacontroller.webhookToken.existingSecret | default (printf "%s-webhook-token" (include "rise.fullname" . | trunc 49 | trimSuffix "-")) }}
 {{- end }}
 
 {{/*
