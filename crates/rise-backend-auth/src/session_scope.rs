@@ -39,6 +39,7 @@ impl ScopeError {
 pub enum Permission {
     View,
     Logs,
+    Operate,
     Deploy,
     EnvVars,
     Secrets,
@@ -48,9 +49,10 @@ pub enum Permission {
 }
 
 impl Permission {
-    pub const ALL: [Permission; 8] = [
+    pub const ALL: [Permission; 9] = [
         Permission::View,
         Permission::Logs,
+        Permission::Operate,
         Permission::Deploy,
         Permission::EnvVars,
         Permission::Secrets,
@@ -63,6 +65,7 @@ impl Permission {
         match self {
             Permission::View => "view",
             Permission::Logs => "logs",
+            Permission::Operate => "operate",
             Permission::Deploy => "deploy",
             Permission::EnvVars => "env-vars",
             Permission::Secrets => "secrets",
@@ -83,6 +86,7 @@ impl Permission {
             self,
             Permission::View
                 | Permission::Logs
+                | Permission::Operate
                 | Permission::Deploy
                 | Permission::EnvVars
                 | Permission::Secrets
@@ -113,8 +117,14 @@ impl Permission {
                 &[Deployment],
                 Some(Subresource::Logs),
             )],
+            // Stop and same-environment rollback: never new code (ADR-0007 §4.2).
+            Permission::Operate => vec![
+                Statement::new(&[Update], &[Deployment], None),
+                Statement::new(&[Create], &[Deployment], Some(Subresource::Rollback)),
+            ],
             Permission::Deploy => vec![
                 Statement::new(&[Create, Update], &[Deployment], None),
+                Statement::new(&[Create], &[Deployment], Some(Subresource::Rollback)),
                 Statement::new(&[Update], &[Deployment], Some(Subresource::Status)),
                 Statement::new(
                     &[Create],
@@ -163,17 +173,27 @@ pub enum Preset {
     Read,
     Deploy,
     Develop,
+    /// Everything but `deploy` and `secrets`: a project managed by a client
+    /// that never ships new code (ADR-0007 §4.1).
+    Manage,
     Admin,
 }
 
 impl Preset {
-    pub const ALL: [Preset; 4] = [Preset::Read, Preset::Deploy, Preset::Develop, Preset::Admin];
+    pub const ALL: [Preset; 5] = [
+        Preset::Read,
+        Preset::Deploy,
+        Preset::Develop,
+        Preset::Manage,
+        Preset::Admin,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
             Preset::Read => "read",
             Preset::Deploy => "deploy",
             Preset::Develop => "develop",
+            Preset::Manage => "manage",
             Preset::Admin => "admin",
         }
     }
@@ -186,8 +206,18 @@ impl Preset {
         use Permission::*;
         match self {
             Preset::Read => [View].into(),
-            Preset::Deploy => [View, Logs, Deploy].into(),
-            Preset::Develop => [View, Logs, Deploy, EnvVars].into(),
+            Preset::Deploy => [View, Logs, Operate, Deploy].into(),
+            Preset::Develop => [View, Logs, Operate, Deploy, EnvVars].into(),
+            Preset::Manage => [
+                View,
+                Logs,
+                Operate,
+                EnvVars,
+                Configure,
+                ServiceAccounts,
+                ProjectAdmin,
+            ]
+            .into(),
             Preset::Admin => Permission::ALL.into(),
         }
     }
@@ -215,10 +245,17 @@ pub struct Grant {
 
 impl Grant {
     /// The union of the grant's preset and individual permissions.
+    ///
+    /// `deploy` covers every statement `operate` has, so a set with `deploy`
+    /// always carries `operate` too: the set then reads the same as what the
+    /// compiled ceiling covers.
     pub fn permission_set(&self) -> BTreeSet<Permission> {
         let mut set: BTreeSet<Permission> = self.permissions.iter().copied().collect();
         if let Some(preset) = self.preset {
             set.extend(preset.permissions());
+        }
+        if set.contains(&Permission::Deploy) {
+            set.insert(Permission::Operate);
         }
         set
     }
@@ -485,6 +522,9 @@ pub enum Subresource {
     RegistryCredentials,
     Status,
     Token,
+    /// A deployment created from one that already ran in the same
+    /// environment, with nothing overridden.
+    Rollback,
 }
 
 /// One operation on a typed resource.
@@ -714,6 +754,15 @@ impl SessionCeiling {
             })
             .collect::<Result<Vec<_>, _>>()?;
         Ok(Self { entries })
+    }
+
+    /// A ceiling that allows nothing: an MCP connector grant that may only
+    /// create projects, before it has created any (ADR-0007 §4.1). Never on
+    /// a session, whose ceiling is never empty.
+    pub fn nothing() -> Self {
+        Self {
+            entries: Vec::new(),
+        }
     }
 
     /// Whether the ceiling allows `op` on `target`.

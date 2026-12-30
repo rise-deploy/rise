@@ -66,6 +66,11 @@ const ROUTE_MODULES: &[RouteModule] = &[
         function: "platform_routes",
     },
     RouteModule {
+        merge_expr: "connector::platform_routes()",
+        source: include_str!("connector/mod.rs"),
+        function: "platform_routes",
+    },
+    RouteModule {
         merge_expr: "custom_domains::routes()",
         source: include_str!("custom_domains/routes.rs"),
         function: "routes",
@@ -379,23 +384,30 @@ fn platform_route_tree_reaches_the_server_unchanged() {
         "layered_platform_routes must build on platform_route_tree()"
     );
 
-    // `run_server` takes the layered routes as they are.
-    let run = function_body(SERVER_MOD_SOURCE, "run_server");
-    let call = run
-        .find("platform_routes(&state)")
-        .expect("run_server must use platform_routes(&state)");
-    assert_eq!(run.matches("platform_routes(").count(), 1);
-    let statement = &run[call..call + run[call..].find(';').expect("statement end")];
+    // `api_router` (the `/api/v1` tree `run_server` serves and the MCP
+    // connector dispatches into) takes the layered routes as they are.
+    let api = function_body(SERVER_MOD_SOURCE, "api_router");
+    let call = api
+        .find("platform_routes(state)")
+        .expect("api_router must use platform_routes(state)");
+    assert_eq!(api.matches("platform_routes(").count(), 1);
+    let statement = &api[call..call + api[call..].find(';').expect("statement end")];
     assert_eq!(
         statement.trim(),
-        "platform_routes(&state)",
-        "run_server must not chain anything onto platform_routes(&state)"
+        "platform_routes(state)",
+        "api_router must not chain anything onto platform_routes(state)"
     );
     assert!(
         !Regex::new(r"\bplatform_routes\s*\.")
             .unwrap()
-            .is_match(&run),
-        "run_server must not chain anything onto the platform routes"
+            .is_match(&api),
+        "api_router must not chain anything onto the platform routes"
+    );
+    let run = function_body(SERVER_MOD_SOURCE, "run_server");
+    assert_eq!(
+        run.matches("api_router(").count(),
+        1,
+        "run_server must serve api_router(&state)"
     );
 }
 
@@ -549,6 +561,9 @@ fn cases(seed: &Seed) -> Vec<Case> {
     };
 
     let device_decision = json!({"user_code": DEVICE_USER_CODE, "access": {"kind": "full"}});
+    // The connector's routes name rows by id; none needs to exist for the
+    // handler to refuse the caller first.
+    let nobody = Uuid::new_v4();
     let deployment_status = json!({"status": "Failed", "error_message": "tampered"});
     let oauth_spec = json!({
         "provider_name": "Attacker IdP",
@@ -573,6 +588,42 @@ fn cases(seed: &Seed) -> Vec<Case> {
             device_decision.clone(),
         ),
         post("/auth/device/deny", "/auth/device/deny", device_decision),
+        // connector::platform_routes
+        get(
+            "/connector/requests/{id}",
+            &format!("/connector/requests/{nobody}"),
+        ),
+        post(
+            "/connector/requests/{id}/approve",
+            &format!("/connector/requests/{nobody}/approve"),
+            json!({"access": {"kind": "full"}, "create_projects": "manage"}),
+        ),
+        case(
+            Method::POST,
+            "/connector/requests/{id}/deny",
+            &format!("/connector/requests/{nobody}/deny"),
+            None,
+        ),
+        get("/connector/grants", "/connector/grants"),
+        delete(
+            "/connector/grants/{id}",
+            &format!("/connector/grants/{nobody}"),
+        ),
+        get(
+            "/connector/confirmations/{id}",
+            &format!("/connector/confirmations/{nobody}"),
+        ),
+        post(
+            "/connector/confirmations/{id}/confirm",
+            &format!("/connector/confirmations/{nobody}/confirm"),
+            json!({}),
+        ),
+        case(
+            Method::POST,
+            "/connector/confirmations/{id}/deny",
+            &format!("/connector/confirmations/{nobody}/deny"),
+            None,
+        ),
         // custom_domains
         post(
             "/projects/{project_id_or_name}/domains",
@@ -732,6 +783,11 @@ fn cases(seed: &Seed) -> Vec<Case> {
         delete(
             "/projects/{project_id_or_name}/env/{key}",
             "/projects/demo/env/FOO",
+        ),
+        post(
+            "/projects/{project_id_or_name}/env/{key}/generate",
+            "/projects/demo/env/FOO/generate",
+            json!({"overwrite": true}),
         ),
         post(
             "/projects/{project_id_or_name}/env/{key}/move",

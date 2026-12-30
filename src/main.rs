@@ -240,7 +240,7 @@ enum Commands {
         device: bool,
         /// Restrict the session to a project or environment:
         /// `<project>[/<environment>]=<preset|permission>[,...]`. Presets: read,
-        /// deploy, develop, admin. Repeatable. With --device this is a request
+        /// deploy, develop, manage, admin. Repeatable. With --device this is a request
         /// the approver may change.
         #[arg(long = "scope", value_name = "TARGET=ACCESS")]
         scopes: Vec<String>,

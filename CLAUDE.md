@@ -102,6 +102,7 @@ The codebase is organized into functional modules:
    - **Custom Domains** (`custom_domains/`): Custom domain registration, verification, TLS wiring
    - **Service Accounts** (`service_accounts/`): CI/CD service accounts (inbound OIDC federation into Rise)
    - **Workload Identity Tokens** (`workload_tokens/`): Token-exchange endpoint issuing Rise-signed workload JWTs to deployed apps — also used by the ECS identity sidecar (`rise identity agent`) to write a deployment's `[identity]` token files
+   - **MCP Connector** (`connector/`): ADR-0007. Rise's own OAuth 2.1 authorization server (`oauth/`: metadata, Client ID Metadata Documents and DCR, `/oauth/authorize` → `/connect` consent → `/oauth/token`, revocable grants), the `/mcp` endpoint (rmcp, stateless) whose tools dispatch in-process through the `/api/v1` router as the grant's principal (`dispatch.rs`), and browser confirmations for deletes, secret input and CLI logins (`confirm.rs`)
    - **Generic Resources** (`resources/`): The generic resource API (`/api/v1/resources`) and its garbage collector, authorized through `authz/`
    - **Platform** (`platform/`): Platform/organization-level concerns
    - **Quickstart** (`quickstart/`): Catalog of ready-to-deploy templates (see `config/default.yaml`)
@@ -190,6 +191,7 @@ cargo build --all-features     # Full build with CLI + backend
      - [x] AWS RDS extension for database provisioning
      - [x] AWS S3 extension for bucket provisioning
      - [x] Snowflake OAuth provisioner for Snowflake security integrations
+   - [x] MCP connector (`mcp.enabled`, ADR-0007): users register `/mcp` in an MCP client and approve access on Rise's consent page; agents manage projects, environments, variables, server-generated secrets, service accounts and domains, and stop and roll back deployments, but never deploy or read secret values. Connected apps are revocable from the profile page
 
 3. **CLI Implementation** (`--features cli`, default) ✅
    - [x] OAuth2 authorization code flow with PKCE (browser-based, default) and a Rise-served device flow (code confirmed on the Rise UI's `/device` page)

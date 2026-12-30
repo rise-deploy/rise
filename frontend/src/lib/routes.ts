@@ -46,6 +46,8 @@ export type Route =
     | { view: 'home' }
     | { view: 'profile' }
     | { view: 'device' }
+    | { view: 'connect' }
+    | { view: 'connect-confirm'; confirmationId: string }
     | { view: 'projects' }
     | { view: 'new-project' }
     | { view: 'teams' }
@@ -68,6 +70,8 @@ export function parseRoute(pathname: string): Route {
             return { view: 'profile' };
         case 'device':
             return { view: 'device' };
+        case 'connect':
+            return a === 'confirm' && b ? { view: 'connect-confirm', confirmationId: b } : { view: 'connect' };
         case 'projects':
             return a === 'new' ? { view: 'new-project' } : { view: 'projects' };
         case 'teams':

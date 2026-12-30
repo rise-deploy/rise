@@ -27,6 +27,7 @@ const sections = {
         group('Introduction', [page('Overview', 'guides')]),
         group('Workflows', [
           page('Using Rise with AI agents', 'guides/ai-app-builder'),
+          page('Connecting AI agents (MCP)', 'guides/mcp-connector'),
           page('Deploying from CI', 'guides/deploying-from-ci'),
           page('Authenticating end users', 'guides/authenticating-end-users'),
           page('Choosing a build backend', 'guides/choosing-a-build-backend'),

@@ -63,8 +63,9 @@ const USER_CODE_LEN: usize = 8;
 /// Draws before giving up on finding a free user code.
 const USER_CODE_ATTEMPTS: usize = 5;
 
-/// A fresh device code: 256 random bits, base64url.
-pub fn generate_device_code() -> String {
+/// A fresh opaque secret (a device code, an OAuth code or token): 256
+/// random bits, base64url.
+pub fn random_secret() -> String {
     let mut random_bytes = [0u8; 32];
     rand::rng().fill_bytes(&mut random_bytes);
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(random_bytes)
@@ -96,8 +97,8 @@ pub fn normalize_user_code(input: &str) -> Option<String> {
     valid.then(|| format_user_code(&raw))
 }
 
-/// Only the hash of a device code is stored.
-fn hash_device_code(device_code: &str) -> Vec<u8> {
+/// What the database keeps of a secret: its SHA-256.
+pub(crate) fn hash_secret(device_code: &str) -> Vec<u8> {
     Sha256::digest(device_code.as_bytes()).to_vec()
 }
 
@@ -125,6 +126,9 @@ struct ApprovedSession {
     /// The ceiling the approver granted (ADR-0006); `None` is full access.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     authorization_details: Option<Vec<serde_json::Value>>,
+    /// The connector grant that approved the login (ADR-0007 §7), if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rise_grant: Option<Uuid>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -211,8 +215,8 @@ impl<'a> DeviceFlow<'a> {
         access: Option<&AccessRequest>,
     ) -> anyhow::Result<StartedDeviceLogin> {
         let requested_access = access.map(serde_json::to_value).transpose()?;
-        let device_code = generate_device_code();
-        let device_code_hash = hash_device_code(&device_code);
+        let device_code = random_secret();
+        let device_code_hash = hash_secret(&device_code);
         let expires_at = Utc::now() + DEVICE_CODE_TTL;
         // The name is requester-chosen display text: keep it short.
         let client_name = client_name.map(|name| name.chars().take(64).collect::<String>());
@@ -250,7 +254,7 @@ impl<'a> DeviceFlow<'a> {
 
     /// Answer one poll by the CLI holding `device_code`.
     pub async fn exchange(&self, device_code: &str) -> DeviceExchangeResponse {
-        let hash = hash_device_code(device_code);
+        let hash = hash_secret(device_code);
         let row = match device_authorizations::find_by_device_code_hash(self.pool, &hash).await {
             Ok(Some(row)) => row,
             Ok(None) => {
@@ -381,6 +385,7 @@ impl<'a> DeviceFlow<'a> {
             identity_uid: approved.identity_uid,
             client: SessionClient::Cli,
             authorization_details: approved.authorization_details.clone(),
+            grant: approved.rise_grant,
         };
         match self
             .signer
@@ -452,6 +457,28 @@ impl<'a> DeviceFlow<'a> {
         user_code: &str,
         authorization_details: Option<Vec<serde_json::Value>>,
     ) -> Result<(), ServerError> {
+        self.approve_for_grant(
+            user,
+            principal,
+            details,
+            user_code,
+            authorization_details,
+            None,
+        )
+        .await
+    }
+
+    /// [`Self::approve`], for a login an MCP connector asked for: the session
+    /// names `grant` and lasts only while it is live (ADR-0007 §7).
+    pub async fn approve_for_grant(
+        &self,
+        user: &User,
+        principal: Option<&UserPrincipal>,
+        details: Option<&SessionDetails>,
+        user_code: &str,
+        authorization_details: Option<Vec<serde_json::Value>>,
+        grant: Option<Uuid>,
+    ) -> Result<(), ServerError> {
         let user_code = parse_user_code(user_code)?;
         let (Some(principal), Some(details)) = (principal, approving_session(details)) else {
             // 401, like a missing session: either way the answer is to sign in.
@@ -467,6 +494,7 @@ impl<'a> DeviceFlow<'a> {
             email: user.email.clone(),
             name: details.name.clone(),
             authorization_details,
+            rise_grant: grant,
         })
         .internal_err("Failed to record device login approval")?;
         let approved = device_authorizations::approve(self.pool, &user_code, user.id, &session)
@@ -496,7 +524,7 @@ impl<'a> DeviceFlow<'a> {
 /// Whether this session may approve a device login right now: only a browser
 /// session signed in recently may. A CLI session never may, or it could keep
 /// minting its own successors without going back to the IdP.
-fn approving_session(details: Option<&SessionDetails>) -> Option<&SessionDetails> {
+pub(crate) fn approving_session(details: Option<&SessionDetails>) -> Option<&SessionDetails> {
     let details = details?;
     if details.client != Some(SessionClient::Browser) {
         return None;
@@ -639,11 +667,11 @@ mod tests {
 
     #[test]
     fn device_codes_are_distinct_and_hashed() {
-        let a = generate_device_code();
-        let b = generate_device_code();
+        let a = random_secret();
+        let b = random_secret();
         assert_ne!(a, b);
-        assert_eq!(hash_device_code(&a), hash_device_code(&a));
-        assert_ne!(hash_device_code(&a), hash_device_code(&b));
+        assert_eq!(hash_secret(&a), hash_secret(&a));
+        assert_ne!(hash_secret(&a), hash_secret(&b));
     }
 
     fn details(issued_at: u64, client: Option<SessionClient>) -> SessionDetails {

@@ -10,9 +10,11 @@ use std::collections::HashMap;
 use async_trait::async_trait;
 use jsonwebtoken::{decode, decode_header, Algorithm, DecodingKey, Validation};
 
-use crate::claims::{AccessClaims, ExternalClaims, IdentityClaims, RiseClaims};
+use crate::claims::{AccessClaims, ConnectorClaims, ExternalClaims, IdentityClaims, RiseClaims};
 use crate::error::AuthError;
-use crate::signer::{RiseTokenSigner, RISE_ACCESS_TYP, RISE_IDENTITY_TYP, RISE_SESSION_TYP};
+use crate::signer::{
+    RiseTokenSigner, RISE_ACCESS_TYP, RISE_CONNECTOR_TYP, RISE_IDENTITY_TYP, RISE_SESSION_TYP,
+};
 
 /// A verified Rise-issued token. The output type models only what the verifier
 /// can ever return: `Session` (HS256 session, UI/CLI login), `Access` (HS256
@@ -39,6 +41,10 @@ pub enum RiseToken {
     /// resolve `(sub, rise_uid)` to a live resource before it is a principal;
     /// an external audience verifies it against the published JWKS.
     Identity(IdentityClaims),
+    /// RS256, `typ = "rise-connector+jwt"`, aud = the MCP endpoint — an MCP
+    /// connector acting under a grant (ADR-0007). Only the MCP endpoint
+    /// accepts it; every API path refuses it.
+    Connector(ConnectorClaims),
     /// RS256, aud = project_url — deployed-app ingress auth (aud not checked here).
     Ingress(RiseClaims),
 }
@@ -87,9 +93,11 @@ impl RiseTokenSigner {
                     let token_data =
                         decode::<AccessClaims>(token, self.hs256_decoding_key(), &validation)?;
                     Ok(RiseToken::Access(token_data.claims))
-                } else if header.typ.as_deref() == Some(RISE_IDENTITY_TYP) {
-                    // Identity tokens are RS256 only; an HS256 token wearing
-                    // the identity typ is not something Rise ever minted.
+                } else if header.typ.as_deref() == Some(RISE_IDENTITY_TYP)
+                    || header.typ.as_deref() == Some(RISE_CONNECTOR_TYP)
+                {
+                    // Identity and connector tokens are RS256 only; an HS256
+                    // token wearing either typ is not something Rise minted.
                     Err(AuthError::Jwt(
                         jsonwebtoken::errors::ErrorKind::InvalidAlgorithm.into(),
                     ))
@@ -128,6 +136,11 @@ impl RiseTokenSigner {
                     let token_data =
                         decode::<IdentityClaims>(token, self.rs256_decoding_key(), &validation)?;
                     return Ok(RiseToken::Identity(token_data.claims));
+                }
+                if header.typ.as_deref() == Some(RISE_CONNECTOR_TYP) {
+                    let token_data =
+                        decode::<ConnectorClaims>(token, self.rs256_decoding_key(), &validation)?;
+                    return Ok(RiseToken::Connector(token_data.claims));
                 }
                 if header.typ.as_deref() == Some(RISE_SESSION_TYP) {
                     return Err(invalid_shape());
@@ -240,6 +253,7 @@ mod tests {
             rise_identity_uid: None,
             rise_client: None,
             authorization_details: None,
+            rise_grant: None,
         };
         let token = signer
             .sign_ingress_jwt(
@@ -258,6 +272,40 @@ mod tests {
             }
             other => panic!("expected Ingress, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn test_verify_rise_jwt_connector_round_trips() {
+        let signer = create_test_signer();
+        let grant = uuid::Uuid::new_v4();
+        let (token, _) = signer
+            .sign_connector_jwt(crate::ConnectorTokenSpec {
+                subject: "user:alice",
+                rise_uid: uuid::Uuid::new_v4(),
+                identity_uid: uuid::Uuid::new_v4(),
+                grant,
+                client_id: "https://client.example/metadata.json",
+                audience: "https://rise.test/mcp",
+                ttl_secs: 60,
+            })
+            .unwrap();
+        match signer.verify_rise_jwt(&token).unwrap() {
+            RiseToken::Connector(c) => {
+                assert_eq!(c.rise_grant, grant);
+                assert_eq!(c.aud, "https://rise.test/mcp");
+            }
+            other => panic!("expected Connector, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_verify_rise_jwt_rejects_hs256_connector_typ() {
+        let signer = create_test_signer();
+        // A session's claims under the connector typ, signed with the HS256 key.
+        let mut header = jsonwebtoken::Header::new(Algorithm::HS256);
+        header.typ = Some(RISE_CONNECTOR_TYP.to_string());
+        let forged = jsonwebtoken::encode(&header, &session_claims(), &hs256_key()).unwrap();
+        assert!(signer.verify_rise_jwt(&forged).is_err());
     }
 
     #[test]
@@ -367,6 +415,7 @@ mod tests {
             rise_identity_uid: None,
             rise_client: None,
             authorization_details: None,
+            rise_grant: None,
         };
         let token = signer
             .sign_ingress_jwt(
@@ -422,6 +471,7 @@ mod tests {
             rise_identity_uid: None,
             rise_client: None,
             authorization_details: None,
+            rise_grant: None,
         }
     }
 
@@ -432,6 +482,7 @@ mod tests {
             identity_uid: uuid::Uuid::from_u128(8),
             client: crate::SessionClient::Cli,
             authorization_details: None,
+            grant: None,
         }
     }
 
@@ -994,6 +1045,7 @@ mod tests {
             rise_identity_uid: None,
             rise_client: None,
             authorization_details: None,
+            rise_grant: None,
         };
         let header = Header::new(Algorithm::HS384);
         // Sign with the wrong alg using a throwaway secret; verify must fail.

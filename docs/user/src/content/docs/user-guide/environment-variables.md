@@ -67,6 +67,16 @@ rise env delete -p my-app LOG_LEVEL
 
 Aliases: `rise env unset`, `rise env rm`, `rise env del`
 
+### Generated secrets
+
+Rise can generate a random secret and store it as a protected secret, so
+nobody ever sees the value, not even whoever asked for it:
+`POST /api/v1/projects/{project}/env/{KEY}/generate` with a body such as
+`{"format": {"kind": "bytes", "length": 32, "encoding": "base64url"}}`
+(also `{"kind": "uuid"}` or `{"kind": "password", "length": 32}`). It refuses
+an existing key unless the body sets `"overwrite": true`. The MCP connector's
+`generate_secret` tool uses it.
+
 ## Importing from a File
 
 Import variables from a `.env`-style file:

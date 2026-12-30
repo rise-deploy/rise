@@ -1,6 +1,7 @@
 import React from 'react';
 import { Palette, Density, PALETTES, DENSITIES, usePrefs } from '../lib/prefs';
 import { Avatar, Button, Field, KV, KVRow, Panel, PanelBody, PanelHead, Segmented, colorFor } from '../components/r-ui';
+import { ConnectedApps } from './connected-apps';
 
 interface ProfileProps {
     user: { email?: string; id?: string } | null;
@@ -107,6 +108,8 @@ export function Profile({ user, onLogout }: ProfileProps) {
                             </div>
                         </PanelBody>
                     </Panel>
+
+                    <ConnectedApps />
 
                     <Panel>
                         <PanelHead title="Reset preferences" />

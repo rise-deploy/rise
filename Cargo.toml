@@ -127,6 +127,7 @@ backend = [
     "dep:schemars",
     "dep:serde_yaml",
     "dep:tokio-tungstenite",
+    "dep:rmcp",
     "rise-deployment-spec/schema",
     "rise-backend-core/schema",
     # Kubernetes (former "k8s" feature)
@@ -258,6 +259,9 @@ serde_urlencoded = { version = "0.7.1", optional = true }
 schemars = { workspace = true, optional = true }
 serde_yaml = { version = "0.9", optional = true }
 tokio-tungstenite = { version = "0.30", features = ["rustls-tls-native-roots"], optional = true }
+
+# Server: MCP connector (ADR-0007)
+rmcp = { version = "3.17", default-features = false, features = ["server", "macros", "schemars", "transport-streamable-http-server", "elicitation"], optional = true }
 
 [dev-dependencies]
 # pkcs5: tests decrypt encrypted PKCS#8 keys (`from_pkcs8_encrypted_pem`).

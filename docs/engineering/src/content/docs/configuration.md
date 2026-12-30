@@ -327,6 +327,40 @@ Controller identities are not configured here — they are `Controller` and `Con
 - `allow_team_creation = true` (default): All authenticated users can create teams
 - `allow_team_creation = false`: Only admin users can create teams (suitable for centrally-managed organizations)
 
+### MCP Connector Settings
+
+The [MCP connector](/docs/guides/mcp-connector/) (ADR-0007) lets MCP clients
+such as Claude Code act on Rise for a user who connected them. It is off by
+default; when on, Rise serves `/mcp` and acts as its OAuth 2.1 authorization
+server (`/.well-known/oauth-authorization-server`, `/oauth/*`).
+
+```yaml
+mcp:
+  enabled: false                    # Serve /mcp and the OAuth endpoints (default: false); off also ends CLI logins a connector approved
+  dynamic_client_registration: true # Accept RFC 7591 registrations at /oauth/register
+  allowed_clients: []               # Client hosts allowed to connect; empty allows any
+  access_token_ttl_seconds: 900     # Connector access token lifetime
+  grant_idle_expiry_days: 30        # A connection unused this long ends
+  grant_absolute_expiry_days: 90    # A connection ends this long after consent
+```
+
+- **Client identity.** Clients identify with a Client ID Metadata Document
+  (an HTTPS URL Rise fetches through the SSRF guard in `server.ssrf`) or, when
+  `dynamic_client_registration` is on, a registration. A metadata document's
+  host is shown to the user as the verified publisher; a registered client is
+  shown as unverified.
+- **`allowed_clients`** lists exact hosts, such as `claude.ai`: a metadata
+  document's host must be one, and so must the host of every redirect URI of a
+  registered client (for a native client on a loopback redirect, list
+  `127.0.0.1` or `localhost` as it registers). Leave it empty to let users
+  connect any client; they always approve each one.
+- **Lifetimes.** Access tokens are short; the grant behind them is what lasts,
+  and its refresh tokens rotate on every use. Reusing a rotated refresh token
+  ends the grant. Revoking a grant (by the user, or by expiry) takes effect
+  within a few seconds on every replica, and also signs out the CLIs it
+  approved.
+- The OAuth endpoints share `server.oauth_rate_limit` with the OAuth extension.
+
 ### Database Settings
 
 ```yaml

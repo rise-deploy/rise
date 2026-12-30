@@ -111,7 +111,8 @@ fixed `(verb, ResourceKind, subresource?)` statements:
 |---|---|---|:-:|:-:|
 | `view` | See the project, its environments, deployments (incl. containers and events), domains, extensions, service accounts, app users, env var names and plain values | `get`, `list` on every kind below | ✅ | ✅ |
 | `logs` | Read deployment logs | `(get, Deployment, logs)` | ✅ | ✅ |
-| `deploy` | Create deployments, push their images, stop and roll back deployments | `(create, Deployment)`, `(update, Deployment)`, `(update, Deployment, status)`, `(create, Deployment, registry-credentials)` | ✅ | ✅ |
+| `operate` | Stop deployments; roll back to a deployment that already ran in the same environment ([ADR-0007](./0007-mcp-connector.md) §4.2) | `(update, Deployment)`, `(create, Deployment, rollback)` | ✅ | ✅ |
+| `deploy` | Create deployments, push their images, stop and roll back deployments | `(create, Deployment)`, `(update, Deployment)`, `(update, Deployment, status)`, `(create, Deployment, registry-credentials)`, `(create, Deployment, rollback)` | ✅ | ✅ |
 | `env-vars` | Set and delete env vars | `create`, `update`, `delete` on `EnvironmentVariable` | ✅ | ✅ environment-specific only |
 | `secrets` | Read retrievable secret values | `(get, EnvironmentVariable, value)` | ✅ | ✅ environment-specific only |
 | `configure` | Manage environments, custom domains, extensions, app users | `create`, `update`, `delete` on `Environment`, `CustomDomain`, `Extension`, `AppUser` | ✅ | ❌ |
@@ -122,7 +123,7 @@ Kinds are `rise.dev/`-qualified. `Project`, `Environment`, `Deployment` and
 `ServiceAccount` are the names `ROADMAP.md` §4 already uses. This ADR fixes
 `EnvironmentVariable`, `CustomDomain`, `AppUser` and `Extension` (the family
 name under ADR-0003) as the names those tables migrate to. The same goes for
-the subresources `logs`, `value` and `registry-credentials`. None of them is
+the subresources `logs`, `value`, `registry-credentials` and `rollback`. None of them is
 added to the resource API's kind or subresource registry. The typed check
 keeps them in its own closed list (§7). Each name is registered in the generic
 registry when its table migrates, under the name fixed here (§8).
@@ -133,9 +134,13 @@ and individual permissions second:
 | Preset | Permissions | Allowed on |
 |---|---|---|
 | `read` | `view` | project, environment |
-| `deploy` | `view`, `logs`, `deploy` | project, environment |
-| `develop` | `view`, `logs`, `deploy`, `env-vars` | project, environment |
-| `admin` | all eight | project |
+| `deploy` | `view`, `logs`, `operate`, `deploy` | project, environment |
+| `develop` | `view`, `logs`, `operate`, `deploy`, `env-vars` | project, environment |
+| `manage` | all but `deploy` and `secrets` ([ADR-0007](./0007-mcp-connector.md) §4.1) | project |
+| `admin` | all nine | project |
+
+`deploy` covers every statement of `operate`, so a grant with `deploy` always
+carries `operate` as well.
 
 Presets are fixed in code for now. The token always carries the expanded
 statements, never a preset name. So changing a preset's definition changes
