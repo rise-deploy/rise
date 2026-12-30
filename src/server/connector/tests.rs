@@ -800,6 +800,30 @@ async fn a_connector_signs_in_a_cli_within_its_ceiling(pool: PgPool) {
         .await;
     let (id, _) = pending_confirmation(&body);
 
+    // A login asking for more than the ceiling is refused before the user
+    // is asked, saying what it asks beyond it.
+    let scoped: rise_backend_auth::session_scope::AccessRequest = serde_json::from_value(
+        json!({"kind": "restricted", "grants": [{"project": "demo", "preset": "develop"}]}),
+    )
+    .unwrap();
+    let too_much = flow
+        .start(Some("laptop"), None, Some(&scoped))
+        .await
+        .unwrap();
+    let (_, body) = harness
+        .call_tool(
+            token,
+            "approve_cli_login",
+            json!({"user_code": too_much.user_code}),
+        )
+        .await;
+    assert_eq!(body["result"]["isError"], json!(true), "{body}");
+    assert!(
+        body.to_string()
+            .contains("The login asks for env-vars on 'demo', beyond 'deploy'"),
+        "{body}"
+    );
+
     // The CLI asked for everything; it gets `deploy` on the grant's projects.
     let (_, _, view) = harness
         .get(

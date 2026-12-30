@@ -43,8 +43,11 @@ claim) and lets you decide:
   and environments you list, each with a preset or individual permissions.
 - **Create projects**: whether it may create projects, and what it may do on
   the projects it creates (`manage` by default, or `read`).
-- **Sign in a Rise CLI**: whether it may ask you to sign in a CLI, and the most
-  that CLI may hold.
+- **Sign in the Rise CLI for you**: whether it may ask you to sign in a CLI,
+  and the most that CLI may hold. This is how an agent deploys, so pick a limit
+  that deploys (`develop`, the default, `deploy`, `admin` or full access):
+  `manage` and `read` don't. A sign-in asking for more than the limit is
+  refused; reconnect the app to raise it.
 
 A connector never deploys and never reads secret values, whatever you choose.
 Approving needs a recent sign-in; Rise asks you to sign in again if yours is

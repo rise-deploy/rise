@@ -1,5 +1,5 @@
 import React from 'react';
-import { Alert, Button, Field, Input, Select } from '../components/r-ui';
+import { Alert, Button, Choice, Field, Input, Select } from '../components/r-ui';
 
 /** A named permission (ADR-0006 §3). */
 export type Permission =
@@ -179,21 +179,21 @@ export function AccessEditor({
                     included. Restrict it below if it only needs some projects or environments.
                 </Alert>
             )}
-            <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap' }}>
-                <label style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-                    <input type="radio" checked={full} onChange={() => onChange(true, rows)} />
-                    {connector ? 'Every project you can manage' : 'Full access'}
-                </label>
-                <label style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-                    <input
-                        type="radio"
-                        checked={!full}
-                        onChange={() =>
-                            onChange(false, rows.length || connector ? rows : [{ project: '', environment: '', permissions: ['view'] }])
-                        }
-                    />
-                    Only these projects and environments
-                </label>
+            <div className="r-choice-grid two">
+                <Choice
+                    selected={full}
+                    onClick={() => onChange(true, rows)}
+                    title={connector ? 'Every project' : 'Full access'}
+                    text={connector ? 'Every project you can manage, now and later.' : 'Everything you can do in Rise.'}
+                />
+                <Choice
+                    selected={!full}
+                    onClick={() =>
+                        onChange(false, rows.length || connector ? rows : [{ project: '', environment: '', permissions: ['view'] }])
+                    }
+                    title="Only some projects"
+                    text={connector ? 'The projects and environments you list below.' : 'The projects and environments you list.'}
+                />
             </div>
 
             {!full && (
@@ -204,15 +204,15 @@ export function AccessEditor({
                         return (
                             <div
                                 key={index}
-                                style={{ border: '1px solid var(--line, #8883)', borderRadius: 6, padding: 12, display: 'flex', flexDirection: 'column', gap: 10 }}
+                                className="r-grant-row"
                             >
-                                <div style={{ display: 'flex', gap: 8, alignItems: 'flex-end' }}>
-                                    <div style={{ flex: '1 1 0', minWidth: 0 }}>
+                                <div className="r-grant-fields">
+                                    <div className="f">
                                         <Field label="Project">
                                             <Input value={row.project} onChange={(e) => update(index, { project: e.target.value })} className="mono" />
                                         </Field>
                                     </div>
-                                    <div style={{ flex: '1 1 0', minWidth: 0 }}>
+                                    <div className="f">
                                         <Field label="Environment">
                                             <Input
                                                 placeholder="whole project"
@@ -222,7 +222,7 @@ export function AccessEditor({
                                             />
                                         </Field>
                                     </div>
-                                    <div style={{ flex: '1 1 0', minWidth: 0 }}>
+                                    <div className="f access">
                                         <Field label="Access">
                                             <Select
                                                 value={preset}
@@ -245,9 +245,9 @@ export function AccessEditor({
                                         onClick={() => onChange(full, rows.filter((_, i) => i !== index))}
                                     />
                                 </div>
-                                <div style={{ display: 'flex', gap: 14, flexWrap: 'wrap' }}>
+                                <div className="r-grant-perms">
                                     {permissionsShown.filter((p) => !environmentRow || p.environment).map((permission) => (
-                                        <label key={permission.id} style={{ display: 'flex', gap: 5, alignItems: 'center' }}>
+                                        <label key={permission.id} className="r-check">
                                             <input
                                                 type="checkbox"
                                                 checked={row.permissions.includes(permission.id)}

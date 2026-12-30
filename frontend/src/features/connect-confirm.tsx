@@ -110,7 +110,7 @@ export function ConfirmConnectorAction({ confirmationId }: { confirmationId: str
                     <>
                         <PanelHead title={title(action)} sub={`Asked by ${confirmation.client.name} (${confirmation.client.host})`} />
                         <PanelBody>
-                            <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+                            <div className="r-approval" style={{ gap: 14 }}>
                                 {action.kind === 'delete_project' && (
                                     <>
                                         <Alert tone="warn" icon="info">
@@ -148,24 +148,31 @@ export function ConfirmConnectorAction({ confirmationId }: { confirmationId: str
                                 )}
                                 {action.kind === 'cli_login' && (
                                     <>
-                                        <div className="mono" style={{ fontSize: 24, fontWeight: 600, letterSpacing: '0.12em', textAlign: 'center' }}>
-                                            {action.user_code}
+                                        <div className="r-code-box">
+                                            <div className="label">Code in the terminal</div>
+                                            <div className="code mono">{action.user_code}</div>
                                         </div>
                                         <KV>
                                             {confirmation.cli_login?.client_name && <KVRow k="Device">{confirmation.cli_login.client_name}</KVRow>}
                                             {confirmation.cli_login?.client_ip && <KVRow k="IP address">{confirmation.cli_login.client_ip}</KVRow>}
                                             {confirmation.cli_login?.access && (
-                                                <KVRow k="Access">
+                                                <KVRow k={problem ? 'Asks for' : 'Access'}>
                                                     {confirmation.cli_login.access.kind === 'full'
                                                         ? 'Full access: everything you can do in Rise'
                                                         : describeAccess(confirmation.cli_login.access)}
                                                 </KVRow>
                                             )}
                                         </KV>
-                                        <Alert tone="warn" icon="info">
-                                            Only confirm if this code matches the one in the terminal you or your agent just
-                                            started. The CLI can deploy with the access above.
-                                        </Alert>
+                                        {problem ? (
+                                            <Alert tone="err" icon="info">
+                                                <strong>This sign-in can't be approved.</strong> {problem}.
+                                            </Alert>
+                                        ) : (
+                                            <Alert tone="warn" icon="info">
+                                                Only confirm if this code matches the one in the terminal you or your agent
+                                                just started. The CLI can deploy with the access above.
+                                            </Alert>
+                                        )}
                                     </>
                                 )}
                                 {(action.kind === 'create_service_account' || action.kind === 'update_service_account') && (
@@ -198,15 +205,16 @@ export function ConfirmConnectorAction({ confirmationId }: { confirmationId: str
                                         </Alert>
                                     </>
                                 )}
-                                {problem && action.kind === 'cli_login' && <Alert tone="err" icon="info">{problem}</Alert>}
-                                <ApprovalButtons
-                                    approveLabel={destructive ? 'Delete' : 'Confirm'}
-                                    danger={destructive}
-                                    busy={busy}
-                                    disabled={problem !== null}
-                                    onApprove={() => decide(confirmation, true)}
-                                    onDeny={() => decide(confirmation, false)}
-                                />
+                                <div className="r-approval-foot">
+                                    <ApprovalButtons
+                                        approveLabel={destructive ? 'Delete' : 'Confirm'}
+                                        danger={destructive}
+                                        busy={busy}
+                                        disabled={problem !== null}
+                                        onApprove={() => decide(confirmation, true)}
+                                        onDeny={() => decide(confirmation, false)}
+                                    />
+                                </div>
                             </div>
                         </PanelBody>
                     </>

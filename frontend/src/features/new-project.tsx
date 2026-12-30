@@ -4,7 +4,7 @@ import { navigate } from '../lib/navigation';
 import { projectPath } from '../lib/routes';
 import { useToast } from '../components/toast';
 import { Icon } from '../components/icon';
-import { Alert, Button, Panel, cx } from '../components/r-ui';
+import { Alert, Button, Choice, Panel, Toggle, cx } from '../components/r-ui';
 import { suggestProjectName, usePlatformCapabilities, useQuickstartTemplates, type QuickstartTemplate } from './quickstart-templates';
 import { mostRestrictive, sortByRestrictiveness, type AccessClass } from '../lib/access';
 
@@ -264,30 +264,6 @@ export function NewProjectPage() {
                 )}
             </div>
         </section>
-    );
-}
-
-function Choice({ selected, onClick, icon, img, title, text }: { selected: boolean; onClick: () => void; icon?: string; img?: string; title: string; text: string }) {
-    return (
-        <button type="button" className={cx('r-choice', selected && 'on')} onClick={onClick} aria-pressed={selected}>
-            {img ? <img src={img} alt="" width={26} height={26} /> : icon ? <span className="r-choice-icon"><Icon name={icon} size={15} /></span> : null}
-            <span className="title">{title}</span>
-            {text && <span className="text">{text}</span>}
-            {selected && <span className="check"><Icon name="check" size={12} /></span>}
-        </button>
-    );
-}
-
-function Toggle({ on, locked, disabled, onChange, title, text }: { on: boolean; locked?: boolean; disabled?: boolean; onChange?: (v: boolean) => void; title: string; text: string }) {
-    return (
-        <label className={cx('r-toggle-row', (locked || disabled) && 'locked')}>
-            <span className="body">
-                <span className="title">{title}{locked && <span className="muted"> · always on</span>}</span>
-                <span className="text">{text}</span>
-            </span>
-            <input type="checkbox" role="switch" checked={on} disabled={locked || disabled} onChange={e => onChange?.(e.target.checked)} />
-            <span className="r-switch" aria-hidden />
-        </label>
     );
 }
 

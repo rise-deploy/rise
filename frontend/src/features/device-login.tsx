@@ -147,17 +147,9 @@ export function DeviceLogin() {
                     <PanelHead title="Approve this login?" />
                     <PanelBody>
                         <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-                            <div
-                                className="mono"
-                                style={{
-                                    fontSize: 28,
-                                    fontWeight: 600,
-                                    letterSpacing: '0.12em',
-                                    textAlign: 'center',
-                                    padding: '8px 0',
-                                }}
-                            >
-                                {phase.request.user_code}
+                            <div className="r-code-box">
+                                <div className="label">Code in the terminal</div>
+                                <div className="code mono">{phase.request.user_code}</div>
                             </div>
                             <KV>
                                 {phase.request.client_name && <KVRow k="Device">{phase.request.client_name}</KVRow>}

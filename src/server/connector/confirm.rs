@@ -199,7 +199,7 @@ pub struct CliLoginView {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub client_ip: Option<String>,
     pub requested_at: DateTime<Utc>,
-    /// What the CLI session would hold.
+    /// What the CLI session would hold, or what it asks for if it can't be approved.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub access: Option<AccessRequest>,
     /// Why it can't be approved as asked, if it can't.
@@ -266,7 +266,7 @@ fn action_of(confirmation: &Confirmation) -> Result<Action, ServerError> {
 /// What a CLI login approved through `principal`'s grant may hold: the
 /// device login's own request, within the grant's `cli_login` ceiling and,
 /// for a restricted grant, its projects. Errors say why it can't be.
-fn cli_login_access(
+pub(crate) fn cli_login_access(
     principal: &ConnectorPrincipal,
     requested: AccessRequest,
 ) -> Result<AccessRequest, String> {
@@ -320,10 +320,19 @@ fn cli_login_access(
                     ));
                 }
                 if let Some(preset) = preset {
-                    if !grant.permission_set().is_subset(&preset.permissions()) {
+                    let allowed = preset.permissions();
+                    let beyond: Vec<&str> = grant
+                        .permission_set()
+                        .difference(&allowed)
+                        .map(|p| p.name())
+                        .collect();
+                    if !beyond.is_empty() {
                         return Err(format!(
-                            "The login asks for more than `{ceiling}` on '{}'",
-                            grant.project
+                            "The login asks for {} on '{}', beyond '{ceiling}', the most this \
+                             connection may sign in a CLI with. To allow it, reconnect the app \
+                             with a higher CLI sign-in limit",
+                            beyond.join(", "),
+                            grant.target_label()
                         ));
                     }
                 }
@@ -359,13 +368,18 @@ pub async fn lookup(
                     problem: Some("The CLI login is no longer waiting: start it again".into()),
                 },
                 Some(device) => {
-                    let access = cli_login_access(&principal, device.requested_access);
+                    // What it would hold, or what it asks for when it can't be approved.
+                    let (access, problem) =
+                        match cli_login_access(&principal, device.requested_access.clone()) {
+                            Ok(access) => (access, None),
+                            Err(problem) => (device.requested_access, Some(problem)),
+                        };
                     CliLoginView {
                         client_name: device.client_name,
                         client_ip: device.client_ip,
                         requested_at: device.created_at,
-                        problem: access.as_ref().err().cloned(),
-                        access: access.ok(),
+                        access: Some(access),
+                        problem,
                     }
                 }
             })

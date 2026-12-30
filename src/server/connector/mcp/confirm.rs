@@ -289,6 +289,9 @@ impl RiseMcp {
             let device = DeviceFlow::new(&self.state)
                 .lookup(None, None, &args.user_code)
                 .await?;
+            // Refuse a login the user couldn't confirm before asking them.
+            confirm::cli_login_access(&principal, device.requested_access)
+                .map_err(|problem| ApiError::new(StatusCode::FORBIDDEN, problem))?;
             Ok(Action::CliLogin {
                 user_code: device.user_code,
             })
