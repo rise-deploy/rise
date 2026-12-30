@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        DELETE FROM oauth_clients c\n        WHERE c.last_used_at < $1\n          AND NOT EXISTS (SELECT 1 FROM connector_grants g WHERE g.client_id = c.client_id)\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b738bcc9dc2bbab0e9ad49080f73c480298a0d1aaf188f7e110eb403ba0e3f07"
+}

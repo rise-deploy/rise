@@ -564,6 +564,7 @@ async fn issue_session(
         identity_uid: login.identity.identity_uid,
         client,
         authorization_details,
+        grant: None,
     };
     state
         .jwt_signer

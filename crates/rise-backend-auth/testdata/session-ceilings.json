@@ -1864,6 +1864,139 @@
       "kind": "rise.dev/Project",
       "project": "other",
       "verb": "get"
+    },
+    {
+      "allowed": true,
+      "ceiling": "project-operate",
+      "environment": "production",
+      "kind": "rise.dev/Deployment",
+      "project": "shop",
+      "verb": "update"
+    },
+    {
+      "allowed": true,
+      "ceiling": "project-operate",
+      "environment": "production",
+      "kind": "rise.dev/Deployment",
+      "project": "shop",
+      "subresource": "rollback",
+      "verb": "create"
+    },
+    {
+      "allowed": false,
+      "ceiling": "project-operate",
+      "environment": "production",
+      "kind": "rise.dev/Deployment",
+      "project": "shop",
+      "verb": "create"
+    },
+    {
+      "allowed": false,
+      "ceiling": "project-operate",
+      "environment": "staging",
+      "kind": "rise.dev/Deployment",
+      "project": "shop",
+      "subresource": "registry-credentials",
+      "verb": "create"
+    },
+    {
+      "allowed": false,
+      "ceiling": "project-operate",
+      "kind": "rise.dev/Project",
+      "project": "shop",
+      "verb": "update"
+    },
+    {
+      "allowed": true,
+      "ceiling": "staging-operate",
+      "environment": "staging",
+      "kind": "rise.dev/Deployment",
+      "project": "shop",
+      "verb": "update"
+    },
+    {
+      "allowed": true,
+      "ceiling": "staging-operate",
+      "environment": "staging",
+      "kind": "rise.dev/Deployment",
+      "project": "shop",
+      "subresource": "rollback",
+      "verb": "create"
+    },
+    {
+      "allowed": false,
+      "ceiling": "staging-operate",
+      "environment": "production",
+      "kind": "rise.dev/Deployment",
+      "project": "shop",
+      "subresource": "rollback",
+      "verb": "create"
+    },
+    {
+      "allowed": false,
+      "ceiling": "staging-operate",
+      "environment": "staging",
+      "kind": "rise.dev/Deployment",
+      "project": "shop",
+      "verb": "create"
+    },
+    {
+      "allowed": true,
+      "ceiling": "project-deploy",
+      "environment": "staging",
+      "kind": "rise.dev/Deployment",
+      "project": "shop",
+      "subresource": "rollback",
+      "verb": "create"
+    },
+    {
+      "allowed": false,
+      "ceiling": "project-read",
+      "environment": "staging",
+      "kind": "rise.dev/Deployment",
+      "project": "shop",
+      "subresource": "rollback",
+      "verb": "create"
+    },
+    {
+      "allowed": true,
+      "ceiling": "project-manage",
+      "kind": "rise.dev/Project",
+      "project": "shop",
+      "verb": "update"
+    },
+    {
+      "allowed": true,
+      "ceiling": "project-manage",
+      "environment": "production",
+      "kind": "rise.dev/Deployment",
+      "project": "shop",
+      "subresource": "rollback",
+      "verb": "create"
+    },
+    {
+      "allowed": false,
+      "ceiling": "project-manage",
+      "environment": "production",
+      "kind": "rise.dev/Deployment",
+      "project": "shop",
+      "verb": "create"
+    },
+    {
+      "allowed": false,
+      "ceiling": "project-manage",
+      "environment": "production",
+      "kind": "rise.dev/EnvironmentVariable",
+      "project": "shop",
+      "subresource": "value",
+      "verb": "get"
+    },
+    {
+      "allowed": true,
+      "ceiling": "project-manage",
+      "kind": "rise.dev/ServiceAccount",
+      "project": "shop",
+      "verb": "create"
     }
   ],
   "ceilings": {
@@ -1973,8 +2106,38 @@
                 "rise.dev/Deployment"
               ],
               "verbs": [
+                "update"
+              ]
+            },
+            {
+              "kinds": [
+                "rise.dev/Deployment"
+              ],
+              "subresources": [
+                "rollback"
+              ],
+              "verbs": [
+                "create"
+              ]
+            },
+            {
+              "kinds": [
+                "rise.dev/Deployment"
+              ],
+              "verbs": [
                 "create",
                 "update"
+              ]
+            },
+            {
+              "kinds": [
+                "rise.dev/Deployment"
+              ],
+              "subresources": [
+                "rollback"
+              ],
+              "verbs": [
+                "create"
               ]
             },
             {
@@ -2062,8 +2225,38 @@
                 "rise.dev/Deployment"
               ],
               "verbs": [
+                "update"
+              ]
+            },
+            {
+              "kinds": [
+                "rise.dev/Deployment"
+              ],
+              "subresources": [
+                "rollback"
+              ],
+              "verbs": [
+                "create"
+              ]
+            },
+            {
+              "kinds": [
+                "rise.dev/Deployment"
+              ],
+              "verbs": [
                 "create",
                 "update"
+              ]
+            },
+            {
+              "kinds": [
+                "rise.dev/Deployment"
+              ],
+              "subresources": [
+                "rollback"
+              ],
+              "verbs": [
+                "create"
               ]
             },
             {
@@ -2204,8 +2397,38 @@
                 "rise.dev/Deployment"
               ],
               "verbs": [
+                "update"
+              ]
+            },
+            {
+              "kinds": [
+                "rise.dev/Deployment"
+              ],
+              "subresources": [
+                "rollback"
+              ],
+              "verbs": [
+                "create"
+              ]
+            },
+            {
+              "kinds": [
+                "rise.dev/Deployment"
+              ],
+              "verbs": [
                 "create",
                 "update"
+              ]
+            },
+            {
+              "kinds": [
+                "rise.dev/Deployment"
+              ],
+              "subresources": [
+                "rollback"
+              ],
+              "verbs": [
+                "create"
               ]
             },
             {
@@ -2239,6 +2462,181 @@
         "grants": [
           {
             "preset": "deploy",
+            "project": "shop"
+          }
+        ],
+        "kind": "restricted"
+      }
+    },
+    "project-manage": {
+      "details": [
+        {
+          "permissions": [
+            {
+              "kinds": [
+                "rise.dev/Project",
+                "rise.dev/Environment",
+                "rise.dev/Deployment",
+                "rise.dev/EnvironmentVariable",
+                "rise.dev/CustomDomain",
+                "rise.dev/Extension",
+                "rise.dev/ServiceAccount",
+                "rise.dev/AppUser"
+              ],
+              "verbs": [
+                "get",
+                "list"
+              ]
+            },
+            {
+              "kinds": [
+                "rise.dev/Deployment"
+              ],
+              "subresources": [
+                "logs"
+              ],
+              "verbs": [
+                "get"
+              ]
+            },
+            {
+              "kinds": [
+                "rise.dev/Deployment"
+              ],
+              "verbs": [
+                "update"
+              ]
+            },
+            {
+              "kinds": [
+                "rise.dev/Deployment"
+              ],
+              "subresources": [
+                "rollback"
+              ],
+              "verbs": [
+                "create"
+              ]
+            },
+            {
+              "kinds": [
+                "rise.dev/EnvironmentVariable"
+              ],
+              "verbs": [
+                "create",
+                "update",
+                "delete"
+              ]
+            },
+            {
+              "kinds": [
+                "rise.dev/Environment",
+                "rise.dev/CustomDomain",
+                "rise.dev/Extension",
+                "rise.dev/AppUser"
+              ],
+              "verbs": [
+                "create",
+                "update",
+                "delete"
+              ]
+            },
+            {
+              "kinds": [
+                "rise.dev/ServiceAccount"
+              ],
+              "verbs": [
+                "create",
+                "update",
+                "delete"
+              ]
+            },
+            {
+              "kinds": [
+                "rise.dev/ServiceAccount"
+              ],
+              "subresources": [
+                "token"
+              ],
+              "verbs": [
+                "create"
+              ]
+            },
+            {
+              "kinds": [
+                "rise.dev/Project"
+              ],
+              "verbs": [
+                "update",
+                "delete"
+              ]
+            }
+          ],
+          "scope": "rise.dev/Project/default/shop",
+          "type": "rise.dev/rbac"
+        }
+      ],
+      "request": {
+        "grants": [
+          {
+            "preset": "manage",
+            "project": "shop"
+          }
+        ],
+        "kind": "restricted"
+      }
+    },
+    "project-operate": {
+      "details": [
+        {
+          "permissions": [
+            {
+              "kinds": [
+                "rise.dev/Project",
+                "rise.dev/Environment",
+                "rise.dev/Deployment",
+                "rise.dev/EnvironmentVariable",
+                "rise.dev/CustomDomain",
+                "rise.dev/Extension",
+                "rise.dev/ServiceAccount",
+                "rise.dev/AppUser"
+              ],
+              "verbs": [
+                "get",
+                "list"
+              ]
+            },
+            {
+              "kinds": [
+                "rise.dev/Deployment"
+              ],
+              "verbs": [
+                "update"
+              ]
+            },
+            {
+              "kinds": [
+                "rise.dev/Deployment"
+              ],
+              "subresources": [
+                "rollback"
+              ],
+              "verbs": [
+                "create"
+              ]
+            }
+          ],
+          "scope": "rise.dev/Project/default/shop",
+          "type": "rise.dev/rbac"
+        }
+      ],
+      "request": {
+        "grants": [
+          {
+            "permissions": [
+              "view",
+              "operate"
+            ],
             "project": "shop"
           }
         ],
@@ -2346,8 +2744,38 @@
                 "rise.dev/Deployment"
               ],
               "verbs": [
+                "update"
+              ]
+            },
+            {
+              "kinds": [
+                "rise.dev/Deployment"
+              ],
+              "subresources": [
+                "rollback"
+              ],
+              "verbs": [
+                "create"
+              ]
+            },
+            {
+              "kinds": [
+                "rise.dev/Deployment"
+              ],
+              "verbs": [
                 "create",
                 "update"
+              ]
+            },
+            {
+              "kinds": [
+                "rise.dev/Deployment"
+              ],
+              "subresources": [
+                "rollback"
+              ],
+              "verbs": [
+                "create"
               ]
             },
             {
@@ -2456,8 +2884,38 @@
                 "rise.dev/Deployment"
               ],
               "verbs": [
+                "update"
+              ]
+            },
+            {
+              "kinds": [
+                "rise.dev/Deployment"
+              ],
+              "subresources": [
+                "rollback"
+              ],
+              "verbs": [
+                "create"
+              ]
+            },
+            {
+              "kinds": [
+                "rise.dev/Deployment"
+              ],
+              "verbs": [
                 "create",
                 "update"
+              ]
+            },
+            {
+              "kinds": [
+                "rise.dev/Deployment"
+              ],
+              "subresources": [
+                "rollback"
+              ],
+              "verbs": [
+                "create"
               ]
             },
             {
@@ -2505,6 +2963,95 @@
           {
             "environment": "staging",
             "preset": "develop",
+            "project": "shop"
+          }
+        ],
+        "kind": "restricted"
+      }
+    },
+    "staging-operate": {
+      "details": [
+        {
+          "permissions": [
+            {
+              "kinds": [
+                "rise.dev/Project"
+              ],
+              "verbs": [
+                "get",
+                "list"
+              ]
+            }
+          ],
+          "scope": "rise.dev/Project/default/shop",
+          "type": "rise.dev/rbac"
+        },
+        {
+          "permissions": [
+            {
+              "kinds": [
+                "rise.dev/Environment"
+              ],
+              "verbs": [
+                "get",
+                "list"
+              ]
+            }
+          ],
+          "scope": "rise.dev/Environment/default/shop/staging",
+          "type": "rise.dev/rbac"
+        },
+        {
+          "labelSelector": {
+            "key": "rise.dev/environment",
+            "value": "staging"
+          },
+          "permissions": [
+            {
+              "kinds": [
+                "rise.dev/Deployment",
+                "rise.dev/EnvironmentVariable"
+              ],
+              "verbs": [
+                "get",
+                "list"
+              ]
+            },
+            {
+              "kinds": [
+                "rise.dev/Deployment"
+              ],
+              "verbs": [
+                "update"
+              ]
+            },
+            {
+              "kinds": [
+                "rise.dev/Deployment"
+              ],
+              "subresources": [
+                "rollback"
+              ],
+              "verbs": [
+                "create"
+              ]
+            }
+          ],
+          "scope": "rise.dev/Project/default/shop",
+          "type": "rise.dev/rbac"
+        }
+      ],
+      "refusedBy": [
+        "engine"
+      ],
+      "request": {
+        "grants": [
+          {
+            "environment": "staging",
+            "permissions": [
+              "view",
+              "operate"
+            ],
             "project": "shop"
           }
         ],

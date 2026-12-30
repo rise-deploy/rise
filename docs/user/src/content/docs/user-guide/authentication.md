@@ -66,11 +66,14 @@ or a comma-separated list of permissions:
 | Preset | Permissions | On |
 |---|---|---|
 | `read` | `view` | project, environment |
-| `deploy` | `view`, `logs`, `deploy` | project, environment |
-| `develop` | `view`, `logs`, `deploy`, `env-vars` | project, environment |
+| `deploy` | `view`, `logs`, `operate`, `deploy` | project, environment |
+| `develop` | `view`, `logs`, `operate`, `deploy`, `env-vars` | project, environment |
+| `manage` | everything except `deploy` and `secrets` | project |
 | `admin` | all of them | project |
 
-The permissions are `view`, `logs`, `deploy`, `env-vars`, `secrets` (read
+The permissions are `view`, `logs`, `operate` (stop deployments, and roll back
+to a deployment that already ran in the same environment), `deploy` (which
+includes `operate`), `env-vars`, `secrets` (read
 retrievable secret values), and the project-only `configure` (environments,
 domains, extensions, app users), `service-accounts` and `project-admin` (rename,
 re-own, change access class, delete). An environment grant reaches that
@@ -119,6 +122,13 @@ details.
 ### API Usage
 
 Protected endpoints require `Authorization: Bearer <token>`. Missing or invalid tokens return 401.
+
+### AI agents (MCP connector)
+
+An MCP client such as Claude Code can connect to Rise directly, without a CLI
+login: you register `https://<rise>/mcp`, sign in, and choose what it may do on
+the **Connect an app** page. It never deploys or reads secret values, and you
+disconnect it from your profile. See [Connecting AI agents (MCP)](/docs/guides/mcp-connector/).
 
 ## Service Accounts (Workload Identity)
 

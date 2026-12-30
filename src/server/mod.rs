@@ -4,6 +4,7 @@ pub mod authz;
 #[cfg(feature = "backend")]
 pub mod bootstrap;
 pub mod client_ip;
+pub mod connector;
 pub mod custom_domains;
 pub mod deployment;
 #[cfg(feature = "backend")]
@@ -68,6 +69,7 @@ pub(crate) fn platform_route_tree() -> Router<AppState> {
         .merge(extensions::routes::routes())
         .merge(encryption::routes::routes())
         .merge(quickstart::routes::routes())
+        .merge(connector::platform_routes())
 }
 
 /// The platform routes with every layer they run behind (`auth_middleware`,
@@ -179,6 +181,63 @@ macro_rules! trace_layer {
     };
 }
 
+/// Everything served under `/api/v1`. The live server nests it there; the MCP
+/// connector's dispatcher serves the same tree in-process (ADR-0007 §5), so a
+/// tool call meets exactly the authentication, platform-access and scope
+/// checks an HTTP request does.
+pub(crate) fn api_router(state: &AppState) -> Router<AppState> {
+    // Public routes (no authentication)
+    #[allow(unused_mut)]
+    let mut public_routes = Router::new()
+        .route("/health", axum::routing::get(health_check))
+        .route("/version", axum::routing::get(version_info))
+        .route(
+            "/schema/rise-toml/v1",
+            axum::routing::get(rise_toml_schema_v1_redirect),
+        )
+        // Platform capabilities are non-sensitive and must be reachable by
+        // project service accounts (which have no project context here), so the
+        // route is public.
+        .merge(platform::routes::routes())
+        .merge(auth::routes::public_routes())
+        // RFC 8693 token exchange — the source token is the credential, so the
+        // endpoint is public.
+        .merge(auth::exchange::routes::routes())
+        .merge(workload_tokens::routes::routes())
+        // The Rise UI's OAuth extension test; the handlers authenticate the
+        // session cookie themselves.
+        .merge(extensions::providers::oauth::routes::test_flow_routes());
+
+    // The generic resource API carries its own authentication and
+    // platform-access layers: they are the platform-wide ones, except that a
+    // workload token exchange at a `/token` subresource reaches its handler
+    // without a Rise credential (ADR-0001 §7).
+    #[cfg(feature = "backend")]
+    {
+        public_routes = public_routes.merge(resources::routes::routes(state.clone()));
+    }
+
+    // Auth-only routes (require authentication but NOT platform access)
+    let auth_only_routes = Router::new()
+        .route("/logs/capabilities", axum::routing::get(logs_capabilities))
+        .merge(auth::routes::auth_only_routes())
+        // Scoped sessions (ADR-0006) are checked after authentication.
+        .route_layer(axum_middleware::from_fn_with_state(
+            state.clone(),
+            auth::session_scope::scope_guard,
+        ))
+        // Apply auth middleware only
+        .route_layer(axum_middleware::from_fn_with_state(
+            state.clone(),
+            auth::middleware::auth_middleware,
+        ));
+
+    // Platform routes (require authentication AND platform access)
+    let platform_routes = platform_routes(state);
+
+    public_routes.merge(auth_only_routes).merge(platform_routes)
+}
+
 /// Run the HTTP server process with all enabled controllers
 pub async fn run_server(settings: settings::Settings) -> Result<()> {
     let state = AppState::new(&settings).await?;
@@ -188,6 +247,7 @@ pub async fn run_server(settings: settings::Settings) -> Result<()> {
         db_pool: state.db_pool.clone(),
         encryption_provider: state.encryption_provider.clone(),
         deployment_retention: settings.deployment_retention.clone(),
+        mcp_settings: state.mcp_settings.clone(),
     };
 
     // Reconcile RiseProject CRDs as a background task — see
@@ -338,66 +398,27 @@ pub async fn run_server(settings: settings::Settings) -> Result<()> {
         controller_handles.push(handle);
     }
 
-    // Public routes (no authentication)
-    #[allow(unused_mut)]
-    let mut public_routes = Router::new()
-        .route("/health", axum::routing::get(health_check))
-        .route("/version", axum::routing::get(version_info))
-        .route(
-            "/schema/rise-toml/v1",
-            axum::routing::get(rise_toml_schema_v1_redirect),
-        )
-        // Platform capabilities are non-sensitive and must be reachable by
-        // project service accounts (which have no project context here), so the
-        // route is public.
-        .merge(platform::routes::routes())
-        .merge(auth::routes::public_routes())
-        // RFC 8693 token exchange — the source token is the credential, so the
-        // endpoint is public.
-        .merge(auth::exchange::routes::routes())
-        .merge(workload_tokens::routes::routes())
-        // The Rise UI's OAuth extension test; the handlers authenticate the
-        // session cookie themselves.
-        .merge(extensions::providers::oauth::routes::test_flow_routes());
+    let api_routes = api_router(&state);
 
-    // The generic resource API carries its own authentication and
-    // platform-access layers: they are the platform-wide ones, except that a
-    // workload token exchange at a `/token` subresource reaches its handler
-    // without a Rise credential (ADR-0001 §7).
-    #[cfg(feature = "backend")]
-    {
-        public_routes = public_routes.merge(resources::routes::routes(state.clone()));
-    }
-
-    // Auth-only routes (require authentication but NOT platform access)
-    let auth_only_routes = Router::new()
-        .route("/logs/capabilities", axum::routing::get(logs_capabilities))
-        .merge(auth::routes::auth_only_routes())
-        // Scoped sessions (ADR-0006) are checked after authentication.
-        .route_layer(axum_middleware::from_fn_with_state(
-            state.clone(),
-            auth::session_scope::scope_guard,
-        ))
-        // Apply auth middleware only
-        .route_layer(axum_middleware::from_fn_with_state(
-            state.clone(),
-            auth::middleware::auth_middleware,
-        ));
-
-    // Platform routes (require authentication AND platform access)
-    let platform_routes = platform_routes(&state);
-
-    // Nest all API routes under /api/v1
-    let api_routes = public_routes.merge(auth_only_routes).merge(platform_routes);
-
-    let app = Router::new()
+    let mut app = Router::new()
         .nest("/api/v1", api_routes)
         // Well-known routes at root level (per OIDC spec)
         .merge(auth::routes::well_known_routes())
         // Root-level auth routes for custom domain support via Ingress routing
         .merge(auth::routes::rise_auth_routes())
         // OAuth extension relay at root level (before frontend fallback)
-        .merge(extensions::providers::oauth::routes::relay_routes(&state))
+        .merge(extensions::providers::oauth::routes::relay_routes(&state));
+    // The MCP connector's discovery documents and OAuth endpoints (ADR-0007).
+    if state.mcp_settings.enabled {
+        info!(
+            "MCP connector enabled at {}",
+            connector::resource_url(&state.public_url)
+        );
+        app = app
+            .merge(connector::root_routes())
+            .merge(connector::mcp_routes(&state));
+    }
+    let app = app
         .merge(frontend::routes::docs_routes())
         .merge(frontend::routes::frontend_routes())
         .with_state(state.clone())

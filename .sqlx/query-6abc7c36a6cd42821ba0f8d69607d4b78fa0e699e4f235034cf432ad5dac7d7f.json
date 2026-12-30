@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM connector_confirmations WHERE expires_at <= NOW()",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "6abc7c36a6cd42821ba0f8d69607d4b78fa0e699e4f235034cf432ad5dac7d7f"
+}

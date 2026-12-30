@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        UPDATE connector_authorization_requests\n        SET approved_user_id = $2, approved_grant = $3, code_hash = $4, expires_at = $5\n        WHERE id = $1 AND code_hash IS NULL AND expires_at > NOW()\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Jsonb",
+        "Bytea",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a87f0ab6682f49dd3088b66139421d7caa9e04918f2b5fb2f6b354407f3000a3"
+}

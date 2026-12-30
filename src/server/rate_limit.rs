@@ -181,6 +181,70 @@ impl WindowCounter {
     }
 }
 
+/// Rate limiter for the MCP connector's OAuth endpoints (ADR-0007). Its
+/// buckets are its own, so connector traffic never counts against the OAuth
+/// extension's limits, and they are split so unauthenticated traffic can't
+/// starve token refreshes:
+///
+/// - `/oauth/token` and `/oauth/revoke` count per client address only. A
+///   flood from elsewhere doesn't reach a client's bucket.
+/// - `/oauth/authorize` and `/oauth/register` count per address, and
+///   registrations, which add rows, also against one install-wide cap.
+pub struct ConnectorRateLimiter {
+    token_per_ip: WindowCounter,
+    interactive_per_ip: WindowCounter,
+    registrations: WindowCounter,
+}
+
+impl ConnectorRateLimiter {
+    const WINDOW_SECS: u64 = 60;
+    /// Generous: a host behind one address (a NAT) may run many clients,
+    /// each refreshing every few minutes.
+    const TOKEN_PER_IP: u32 = 300;
+    const INTERACTIVE_PER_IP: u32 = 30;
+    const REGISTRATIONS: u32 = 300;
+    const IP_MAX_CAPACITY: u64 = 50_000;
+
+    pub fn new() -> Self {
+        Self {
+            token_per_ip: WindowCounter::new(
+                Self::TOKEN_PER_IP,
+                Self::WINDOW_SECS,
+                Self::IP_MAX_CAPACITY,
+            ),
+            interactive_per_ip: WindowCounter::new(
+                Self::INTERACTIVE_PER_IP,
+                Self::WINDOW_SECS,
+                Self::IP_MAX_CAPACITY,
+            ),
+            registrations: WindowCounter::new(Self::REGISTRATIONS, Self::WINDOW_SECS, 1),
+        }
+    }
+
+    /// Count a `/oauth/token` or `/oauth/revoke` request from `ip`.
+    pub async fn token(&self, ip: &str) -> Result<(), u64> {
+        limited(ip, "token", self.token_per_ip.hit(ip).await)
+    }
+
+    /// Count a `/oauth/authorize` request from `ip`.
+    pub async fn authorize(&self, ip: &str) -> Result<(), u64> {
+        limited(ip, "authorize", self.interactive_per_ip.hit(ip).await)
+    }
+
+    /// Count a `/oauth/register` request from `ip`.
+    pub async fn register(&self, ip: &str) -> Result<(), u64> {
+        let result = match self.interactive_per_ip.hit(ip).await {
+            Ok(()) => self.registrations.hit("register").await,
+            over => over,
+        };
+        limited(ip, "register", result)
+    }
+}
+
+fn limited(ip: &str, endpoint: &str, result: Result<(), u64>) -> Result<(), u64> {
+    result.inspect_err(|_| tracing::warn!(ip, endpoint, "Connector OAuth endpoint rate limited"))
+}
+
 /// Rate limiter for the workload identity token-exchange endpoint. See
 /// [`WorkloadTokenRateLimitSettings`] for why it keys on the deployment for a
 /// valid credential and on the address only for a rejected one.

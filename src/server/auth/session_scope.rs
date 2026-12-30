@@ -16,6 +16,12 @@
 //!
 //! The checks run in addition to each handler's own ownership checks, and the
 //! admin bypass skips only those: a scoped admin session is as narrow as any.
+//!
+//! An MCP connector (ADR-0007 §5) reaches the typed API through the same
+//! guard, with its grant as the scope. A connector is never unrestricted: even
+//! a full-access grant is refused the full-access routes (except creating a
+//! project, when the grant allows it), and no connector deploys or reads a
+//! variable's value.
 
 use crate::db::{deployments, environments, projects};
 use crate::server::error::ServerError;
@@ -32,30 +38,105 @@ use rise_backend_auth::session_scope::{
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-/// The ceiling of the request's session, present only on a scoped session.
+/// The ceiling of the request's session, present on a scoped session and on
+/// every MCP connector request.
 #[derive(Clone, Debug)]
 pub struct SessionScope {
-    ceiling: Arc<SessionCeiling>,
+    /// `None` only for a connector with a full-access grant.
+    ceiling: Option<Arc<SessionCeiling>>,
     organization: Arc<str>,
     /// Set by every decision, so the guard can tell that a handler route
     /// actually consulted the ceiling.
     consulted: Arc<AtomicBool>,
+    /// Present when the request comes from an MCP connector.
+    connector: Option<ConnectorScope>,
+}
+
+/// What a connector's grant allows beyond its ceiling (ADR-0007 §4.1).
+#[derive(Clone, Copy, Debug)]
+pub struct ConnectorScope {
+    /// The grant may create projects.
+    pub create_projects: bool,
+    /// The request carries out an action the user confirmed in the browser
+    /// (ADR-0007 §7), so it may do what needs that confirmation.
+    pub user_confirmed: bool,
+}
+
+/// Operations no connector performs, whatever its grant (ADR-0007 §8):
+/// deploying new code, and reading a variable's value.
+fn forbidden_to_connectors(op: Operation) -> bool {
+    use Kind::*;
+    use Verb::*;
+    op == Operation::new(Create, Deployment)
+        || op == Operation::sub(Update, Deployment, Subresource::Status)
+        || op == Operation::sub(Create, Deployment, Subresource::RegistryCredentials)
+        || op == Operation::sub(Get, EnvironmentVariable, Subresource::Value)
+}
+
+/// Operations a connector performs only as an action the user confirmed in
+/// the browser: trusting a new deployer identity is as good as deploying.
+fn needs_user_confirmation(op: Operation) -> bool {
+    use Kind::*;
+    use Verb::*;
+    op == Operation::new(Create, ServiceAccount) || op == Operation::new(Update, ServiceAccount)
 }
 
 impl SessionScope {
     pub fn new(ceiling: SessionCeiling, organization: &str) -> Self {
         Self {
-            ceiling: Arc::new(ceiling),
+            ceiling: Some(Arc::new(ceiling)),
             organization: organization.into(),
             consulted: Arc::new(AtomicBool::new(false)),
+            connector: None,
         }
+    }
+
+    /// The scope of an MCP connector request: its grant's ceiling, `None` for
+    /// a full-access grant.
+    pub fn connector(
+        ceiling: Option<SessionCeiling>,
+        organization: &str,
+        connector: ConnectorScope,
+    ) -> Self {
+        Self {
+            ceiling: ceiling.map(Arc::new),
+            organization: organization.into(),
+            consulted: Arc::new(AtomicBool::new(false)),
+            connector: Some(connector),
+        }
+    }
+
+    /// Whether this is an MCP connector's scope.
+    pub fn is_connector(&self) -> bool {
+        self.connector.is_some()
+    }
+
+    /// Whether the connector is refused `op` whatever its ceiling.
+    fn connector_refuses(&self, op: Operation) -> bool {
+        self.connector.is_some_and(|connector| {
+            forbidden_to_connectors(op)
+                || (needs_user_confirmation(op) && !connector.user_confirmed)
+        })
+    }
+
+    /// Whether the connector may create projects: its grant allows it, or is
+    /// full access. Never for a scoped login.
+    fn may_create_projects(&self) -> bool {
+        self.connector
+            .is_some_and(|connector| connector.create_projects || self.ceiling.is_none())
     }
 
     /// Whether the ceiling allows `op` in `project` (see [`Target`] for what
     /// `environment` means per kind).
     pub fn allows(&self, op: Operation, project: &str, environment: Option<&str>) -> bool {
         self.consulted.store(true, Ordering::Relaxed);
-        self.ceiling.allows(
+        if self.connector_refuses(op) {
+            return false;
+        }
+        let Some(ceiling) = &self.ceiling else {
+            return true;
+        };
+        ceiling.allows(
             op,
             &Target {
                 organization: &self.organization,
@@ -75,7 +156,7 @@ impl SessionScope {
         if self.allows(op, project, environment) {
             Ok(())
         } else {
-            Err(denied(op, project, environment))
+            Err(self.denied(op, project, environment))
         }
     }
 
@@ -85,7 +166,7 @@ impl SessionScope {
         if self.may_reach(op, project) {
             Ok(())
         } else {
-            Err(denied(op, project, None))
+            Err(self.denied(op, project, None))
         }
     }
 
@@ -107,14 +188,61 @@ impl SessionScope {
 
     /// The grants the session holds, for display.
     pub fn access(&self) -> AccessRequest {
-        self.ceiling.to_access()
+        match &self.ceiling {
+            Some(ceiling) => ceiling.to_access(),
+            None => AccessRequest::Full,
+        }
     }
 
     /// Whether the session holds `op` on anything in `project`: a collection
     /// there may be listed and filtered per item with [`Self::allows`].
     pub fn may_reach(&self, op: Operation, project: &str) -> bool {
         self.consulted.store(true, Ordering::Relaxed);
-        self.ceiling.may_reach(op, &self.organization, project)
+        if self.connector_refuses(op) {
+            return false;
+        }
+        match &self.ceiling {
+            Some(ceiling) => ceiling.may_reach(op, &self.organization, project),
+            None => true,
+        }
+    }
+
+    fn denied(&self, op: Operation, project: &str, environment: Option<&str>) -> ServerError {
+        let target = match environment {
+            Some(environment) => format!("{project}/{environment}"),
+            None => project.to_string(),
+        };
+        if self.is_connector() {
+            let remedy = if forbidden_to_connectors(op) {
+                "No connector may do this; use the Rise CLI."
+            } else if needs_user_confirmation(op) {
+                "A connector does this only once the user confirms it in the browser; use the \
+                 connector's tool for it."
+            } else {
+                "Disconnect and reconnect it in Rise to grant more access."
+            };
+            return ServerError::forbidden(format!(
+                "This connector's access does not cover {} on '{target}'. {remedy}",
+                describe(op)
+            ));
+        }
+        ServerError::forbidden(format!(
+            "This login's access does not cover {} on '{target}'. Log in again with \
+             `rise login --scope` to request it.",
+            describe(op)
+        ))
+    }
+
+    fn full_access_refused(&self) -> ServerError {
+        if self.is_connector() {
+            return ServerError::forbidden(
+                "The Rise connector can't use this endpoint. Use the Rise CLI or web UI.",
+            );
+        }
+        ServerError::forbidden(
+            "This login is restricted to specific projects and environments and can't use \
+             this endpoint. Log in without `--scope` for full access.",
+        )
     }
 }
 
@@ -127,18 +255,6 @@ impl<S: Send + Sync> FromRequestParts<S> for MaybeSessionScope {
     async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Self::Rejection> {
         Ok(Self(parts.extensions.get::<SessionScope>().cloned()))
     }
-}
-
-fn denied(op: Operation, project: &str, environment: Option<&str>) -> ServerError {
-    let target = match environment {
-        Some(environment) => format!("{project}/{environment}"),
-        None => project.to_string(),
-    };
-    ServerError::forbidden(format!(
-        "This login's access does not cover {} on '{target}'. Log in again with \
-         `rise login --scope` to request it.",
-        describe(op)
-    ))
 }
 
 fn describe(op: Operation) -> String {
@@ -251,6 +367,9 @@ fn classify(method: &Method, path: &str) -> Rule {
         ("DELETE", "/projects/{project_id_or_name}/env/{key}") => {
             OnEnvVar(op(Delete, EnvironmentVariable))
         }
+        ("POST", "/projects/{project_id_or_name}/env/{key}/generate") => {
+            OnEnvVar(op(Update, EnvironmentVariable))
+        }
         ("GET", "/projects/{project_id_or_name}/env/{key}/value") => {
             OnEnvVar(sub(Get, EnvironmentVariable, Subresource::Value))
         }
@@ -315,7 +434,17 @@ pub async fn scope_guard(State(state): State<AppState>, req: Request, next: Next
         .get::<MatchedPath>()
         .map(|matched| matched.as_str().trim_start_matches("/api/v1").to_string())
         .unwrap_or_default();
-    let rule = classify(req.method(), &path);
+    let rule = match classify(req.method(), &path) {
+        // A connector may create projects if its grant says so, and list teams to pick an owner.
+        Rule::FullAccess
+            if scope.may_create_projects()
+                && ((req.method() == Method::POST && path == "/projects")
+                    || (req.method() == Method::GET && path == "/teams")) =>
+        {
+            Rule::Ambient
+        }
+        rule => rule,
+    };
     match decide(&state, &scope, rule, req).await {
         Ok(Decision::Proceed(req)) => next.run(req).await,
         Ok(Decision::HandlerDecides(req)) => {
@@ -369,12 +498,7 @@ async fn decide(
     match rule {
         Rule::Ambient => {}
         Rule::Handler => return Ok(Decision::HandlerDecides(Request::from_parts(parts, body))),
-        Rule::FullAccess => {
-            return Err(ServerError::forbidden(
-                "This login is restricted to specific projects and environments and can't \
-                 use this endpoint. Log in without `--scope` for full access.",
-            ))
-        }
+        Rule::FullAccess => return Err(scope.full_access_refused()),
         Rule::OnProject(op) => {
             let project = project_name(state, project_param).await?;
             scope.require(op, &project, None)?;
@@ -543,9 +667,13 @@ pub(crate) mod tests {
 
     /// A scoped session granting `access` (an [`AccessRequest`] as JSON).
     pub(crate) fn scope(access: serde_json::Value) -> SessionScope {
+        SessionScope::new(ceiling(access), "default")
+    }
+
+    fn ceiling(access: serde_json::Value) -> SessionCeiling {
         let request: AccessRequest = serde_json::from_value(access).unwrap();
         let details = rise_backend_auth::session_scope::compile("default", &request).unwrap();
-        SessionScope::new(SessionCeiling::parse(&details).unwrap(), "default")
+        SessionCeiling::parse(&details).unwrap()
     }
 
     #[test]
@@ -613,5 +741,108 @@ pub(crate) mod tests {
         assert_eq!(query_param(&uri, "environment").as_deref(), Some("staging"));
         let bare: axum::http::Uri = "/x".parse().unwrap();
         assert_eq!(query_param(&bare, "environment"), None);
+    }
+
+    fn connector(
+        ceiling: Option<SessionCeiling>,
+        create_projects: bool,
+        user_confirmed: bool,
+    ) -> SessionScope {
+        let scope = ConnectorScope {
+            create_projects,
+            user_confirmed,
+        };
+        SessionScope::connector(ceiling, "default", scope)
+    }
+
+    #[test]
+    fn a_full_access_connector_never_deploys_or_reads_values() {
+        let scope = connector(None, false, false);
+        assert!(scope.allows(Operation::new(Verb::Update, Kind::Project), "app", None));
+        assert!(scope.allows(
+            Operation::sub(Verb::Create, Kind::Deployment, Subresource::Rollback),
+            "app",
+            Some("production")
+        ));
+        for op in [
+            Operation::new(Verb::Create, Kind::Deployment),
+            Operation::sub(Verb::Update, Kind::Deployment, Subresource::Status),
+            Operation::sub(
+                Verb::Create,
+                Kind::Deployment,
+                Subresource::RegistryCredentials,
+            ),
+            Operation::sub(Verb::Get, Kind::EnvironmentVariable, Subresource::Value),
+        ] {
+            assert!(!scope.allows(op, "app", None), "{op:?} was allowed");
+            assert!(!scope.may_reach(op, "app"), "{op:?} was reachable");
+        }
+        assert_eq!(scope.access(), AccessRequest::Full);
+        // Full access implies creating projects.
+        assert!(scope.may_create_projects());
+    }
+
+    #[test]
+    fn a_restricted_connector_is_bounded_by_its_grant() {
+        let scope = connector(
+            Some(ceiling(
+                serde_json::json!({"kind": "restricted", "grants": [
+                    {"project": "app", "preset": "manage"}
+                ]}),
+            )),
+            false,
+            false,
+        );
+        assert!(scope.allows(Operation::new(Verb::Update, Kind::Project), "app", None));
+        assert!(!scope.allows(Operation::new(Verb::Get, Kind::Project), "other", None));
+        assert!(!scope.may_create_projects());
+        let creator = connector(
+            Some(ceiling(
+                serde_json::json!({"kind": "restricted", "grants": [
+                    {"project": "app", "preset": "read"}
+                ]}),
+            )),
+            true,
+            false,
+        );
+        assert!(creator.may_create_projects());
+    }
+
+    #[test]
+    fn a_create_only_connector_reaches_nothing_yet() {
+        let scope = connector(Some(SessionCeiling::nothing()), true, false);
+        assert!(!scope.allows(Operation::new(Verb::Get, Kind::Project), "app", None));
+        assert!(scope.may_create_projects());
+    }
+
+    #[test]
+    fn connectors_trust_deployer_identities_only_once_the_user_confirms() {
+        let scope = |user_confirmed| {
+            let access = serde_json::json!(
+                {"kind": "restricted", "grants": [{"project": "app", "preset": "manage"}]}
+            );
+            connector(Some(ceiling(access)), false, user_confirmed)
+        };
+        for verb in [Verb::Create, Verb::Update] {
+            let op = Operation::new(verb, Kind::ServiceAccount);
+            assert!(!scope(false).allows(op, "app", None), "{verb:?}");
+            assert!(scope(true).allows(op, "app", None), "{verb:?}");
+        }
+        // Listing and deleting need no confirmation; deploying is never allowed.
+        let list = Operation::new(Verb::List, Kind::ServiceAccount);
+        let delete = Operation::new(Verb::Delete, Kind::ServiceAccount);
+        assert!(scope(false).allows(list, "app", None));
+        assert!(scope(false).allows(delete, "app", None));
+        let deploy = Operation::new(Verb::Create, Kind::Deployment);
+        assert!(!scope(true).allows(deploy, "app", None));
+    }
+
+    #[test]
+    fn scoped_logins_never_create_projects() {
+        let login = scope(serde_json::json!({"kind": "restricted", "grants": [
+            {"project": "app", "preset": "admin"}
+        ]}));
+        assert!(!login.may_create_projects());
+        assert!(!login.is_connector());
     }
 }

@@ -67,8 +67,8 @@ impl ProjectController {
         .await
     }
 
-    /// Clean up expired OAuth transient state, OAuth relay store records and
-    /// device login rows (leader-gated, hourly).
+    /// Clean up expired OAuth transient state, OAuth relay store records,
+    /// device login rows and MCP connector state (leader-gated, hourly).
     async fn cleanup_expired_transient_state(&self) -> anyhow::Result<()> {
         let n = crate::db::oauth_transient_state::delete_expired(&self.state.db_pool).await?;
         if n > 0 {
@@ -81,6 +81,32 @@ impl ProjectController {
         let n = crate::db::oauth_relay_store::delete_expired(&self.state.db_pool).await?;
         if n > 0 {
             debug!("Cleaned up {} expired OAuth relay store rows", n);
+        }
+        self.cleanup_expired_connector_state().await
+    }
+
+    /// Clean up the MCP connector's expired authorization requests, grants,
+    /// confirmations and stale client registrations (ADR-0007).
+    async fn cleanup_expired_connector_state(&self) -> anyhow::Result<()> {
+        let pool = &self.state.db_pool;
+        let mcp = &self.state.mcp_settings;
+        let now = chrono::Utc::now();
+        let n = crate::db::connector_authorizations::delete_expired(pool).await?;
+        if n > 0 {
+            debug!("Cleaned up {} expired connector authorization requests", n);
+        }
+        let idle_cutoff = now - mcp.grant_idle_expiry();
+        let n = crate::db::connector_grants::delete_expired(pool, idle_cutoff).await?;
+        if n > 0 {
+            debug!("Cleaned up {} expired connector grants", n);
+        }
+        let n = crate::db::connector_confirmations::delete_expired(pool).await?;
+        if n > 0 {
+            debug!("Cleaned up {} expired connector confirmations", n);
+        }
+        let n = crate::db::oauth_clients::delete_unused_since(pool, idle_cutoff).await?;
+        if n > 0 {
+            debug!("Cleaned up {} unused OAuth client registrations", n);
         }
         Ok(())
     }

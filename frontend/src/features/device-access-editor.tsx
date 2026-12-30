@@ -5,6 +5,7 @@ import { Alert, Button, Field, Input, Select } from '../components/r-ui';
 export type Permission =
     | 'view'
     | 'logs'
+    | 'operate'
     | 'deploy'
     | 'env-vars'
     | 'secrets'
@@ -12,7 +13,7 @@ export type Permission =
     | 'service-accounts'
     | 'project-admin';
 
-export type Preset = 'read' | 'deploy' | 'develop' | 'admin';
+export type Preset = 'read' | 'deploy' | 'develop' | 'manage' | 'admin';
 
 export interface Grant {
     project: string;
@@ -27,6 +28,7 @@ export type AccessRequest = { kind: 'full' } | { kind: 'restricted'; grants: Gra
 const PERMISSIONS: { id: Permission; label: string; environment: boolean }[] = [
     { id: 'view', label: 'View', environment: true },
     { id: 'logs', label: 'Logs', environment: true },
+    { id: 'operate', label: 'Stop & roll back', environment: true },
     { id: 'deploy', label: 'Deploy', environment: true },
     { id: 'env-vars', label: 'Env vars', environment: true },
     { id: 'secrets', label: 'Read secrets', environment: true },
@@ -35,12 +37,32 @@ const PERMISSIONS: { id: Permission; label: string; environment: boolean }[] = [
     { id: 'project-admin', label: 'Project admin', environment: false },
 ];
 
+/** What no connector may hold (ADR-0007 §8). */
+export const CONNECTOR_EXCLUDED: Permission[] = ['deploy', 'secrets'];
+
 const PRESETS: Record<Preset, Permission[]> = {
     read: ['view'],
-    deploy: ['view', 'logs', 'deploy'],
-    develop: ['view', 'logs', 'deploy', 'env-vars'],
+    deploy: ['view', 'logs', 'operate', 'deploy'],
+    develop: ['view', 'logs', 'operate', 'deploy', 'env-vars'],
+    manage: ['view', 'logs', 'operate', 'env-vars', 'configure', 'service-accounts', 'project-admin'],
     admin: PERMISSIONS.map((p) => p.id),
 };
+
+/** Presets that only apply to a whole project. */
+const PROJECT_ONLY_PRESETS: Preset[] = ['manage', 'admin'];
+
+const PRESET_LABELS: Record<Preset, string> = {
+    read: 'Read',
+    deploy: 'Deploy',
+    develop: 'Develop',
+    manage: 'Manage',
+    admin: 'Admin',
+};
+
+/** Deploying covers stopping and rolling back, so a set with `deploy` carries `operate`. */
+function withImplied(permissions: Permission[]): Permission[] {
+    return permissions.includes('deploy') && !permissions.includes('operate') ? [...permissions, 'operate'] : permissions;
+}
 
 /** One editable grant: a target and its permission set. */
 export interface GrantRow {
@@ -54,10 +76,23 @@ export function rowsFromRequest(access: AccessRequest): GrantRow[] {
     return access.grants.map((grant) => ({
         project: grant.project,
         environment: grant.environment ?? '',
-        permissions: Array.from(
-            new Set([...(grant.preset ? PRESETS[grant.preset] : []), ...(grant.permissions ?? [])]),
+        permissions: withImplied(
+            Array.from(new Set([...(grant.preset ? PRESETS[grant.preset] : []), ...(grant.permissions ?? [])])),
         ),
     }));
+}
+
+/** A one-line summary of an access request, e.g. `web/prod (develop) · api (read)`. */
+export function describeAccess(access: AccessRequest): string {
+    if (access.kind === 'full') return 'Every project you can manage';
+    if (access.grants.length === 0) return 'Only projects it creates';
+    return access.grants
+        .map((grant) => {
+            const target = grant.environment ? `${grant.project}/${grant.environment}` : grant.project;
+            const what = grant.preset ?? grant.permissions?.join(', ') ?? '';
+            return what ? `${target} (${what})` : target;
+        })
+        .join(' · ');
 }
 
 export function requestFromRows(full: boolean, rows: GrantRow[]): AccessRequest {
@@ -72,10 +107,13 @@ export function requestFromRows(full: boolean, rows: GrantRow[]): AccessRequest 
     };
 }
 
-/** Why the rows can't be approved as they are, if they can't. */
-export function rowsProblem(full: boolean, rows: GrantRow[]): string | null {
+/**
+ * Why the rows can't be approved as they are, if they can't. `allowEmpty`:
+ * no rows is fine (a connector that only manages projects it creates).
+ */
+export function rowsProblem(full: boolean, rows: GrantRow[], allowEmpty = false): string | null {
     if (full) return null;
-    if (rows.length === 0) return 'Add at least one project or environment, or grant full access.';
+    if (rows.length === 0 && !allowEmpty) return 'Add at least one project or environment, or grant full access.';
     for (const row of rows) {
         if (!row.project.trim()) return 'Every row needs a project.';
         if (row.permissions.length === 0) return `Choose what '${row.project}' may do.`;
@@ -94,12 +132,23 @@ export function AccessEditor({
     full,
     rows,
     onChange,
+    connector = false,
 }: {
     requested: AccessRequest;
     full: boolean;
     rows: GrantRow[];
     onChange: (full: boolean, rows: GrantRow[]) => void;
+    /**
+     * Editing an MCP connector's access (ADR-0007): a connector never deploys
+     * or reads secret values, so those permissions and the presets that
+     * include them are hidden, and it may hold no rows at all.
+     */
+    connector?: boolean;
 }) {
+    const permissionsShown = PERMISSIONS.filter((p) => !connector || !CONNECTOR_EXCLUDED.includes(p.id));
+    const presetsShown = (Object.keys(PRESETS) as Preset[]).filter(
+        (preset) => !connector || !PRESETS[preset].some((p) => CONNECTOR_EXCLUDED.includes(p)),
+    );
     const update = (index: number, patch: Partial<GrantRow>) =>
         onChange(
             full,
@@ -116,15 +165,15 @@ export function AccessEditor({
     const togglePermission = (index: number, permission: Permission) => {
         const row = rows[index];
         const permissions = row.permissions.includes(permission)
-            ? row.permissions.filter((p) => p !== permission)
-            : [...row.permissions, permission];
+            ? row.permissions.filter((p) => p !== permission && !(permission === 'operate' && p === 'deploy'))
+            : withImplied([...row.permissions, permission]);
         update(index, { permissions });
     };
     const deployAndSecrets = rows.some((row) => row.permissions.includes('deploy') && row.permissions.includes('secrets'));
 
     return (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-            {requested.kind === 'full' && (
+            {requested.kind === 'full' && !connector && (
                 <Alert tone="warn" icon="info">
                     This login asks for <strong>full access</strong>: everything you can do in Rise, admin rights
                     included. Restrict it below if it only needs some projects or environments.
@@ -133,13 +182,15 @@ export function AccessEditor({
             <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap' }}>
                 <label style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
                     <input type="radio" checked={full} onChange={() => onChange(true, rows)} />
-                    Full access
+                    {connector ? 'Every project you can manage' : 'Full access'}
                 </label>
                 <label style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
                     <input
                         type="radio"
                         checked={!full}
-                        onChange={() => onChange(false, rows.length ? rows : [{ project: '', environment: '', permissions: ['view'] }])}
+                        onChange={() =>
+                            onChange(false, rows.length || connector ? rows : [{ project: '', environment: '', permissions: ['view'] }])
+                        }
                     />
                     Only these projects and environments
                 </label>
@@ -179,10 +230,9 @@ export function AccessEditor({
                                                     if (value !== 'custom') update(index, { permissions: [...PRESETS[value as Preset]] });
                                                 }}
                                                 options={[
-                                                    { value: 'read', label: 'Read' },
-                                                    { value: 'deploy', label: 'Deploy' },
-                                                    { value: 'develop', label: 'Develop' },
-                                                    ...(environmentRow ? [] : [{ value: 'admin', label: 'Admin' }]),
+                                                    ...presetsShown
+                                                        .filter((p) => !environmentRow || !PROJECT_ONLY_PRESETS.includes(p))
+                                                        .map((p) => ({ value: p, label: PRESET_LABELS[p] })),
                                                     { value: 'custom', label: 'Custom' },
                                                 ]}
                                             />
@@ -196,7 +246,7 @@ export function AccessEditor({
                                     />
                                 </div>
                                 <div style={{ display: 'flex', gap: 14, flexWrap: 'wrap' }}>
-                                    {PERMISSIONS.filter((p) => !environmentRow || p.environment).map((permission) => (
+                                    {permissionsShown.filter((p) => !environmentRow || p.environment).map((permission) => (
                                         <label key={permission.id} style={{ display: 'flex', gap: 5, alignItems: 'center' }}>
                                             <input
                                                 type="checkbox"
