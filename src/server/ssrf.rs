@@ -246,6 +246,12 @@ pub fn safe_client(config: &SsrfConfig) -> reqwest::Client {
 }
 
 /// Credential-bearing token requests never carry their body to a redirect target.
+pub fn token_client(config: &SsrfConfig) -> reqwest::Client {
+    token_client_builder(config)
+        .build()
+        .expect("failed to build OAuth token HTTP client")
+}
+
 pub(crate) fn token_client_builder(config: &SsrfConfig) -> reqwest::ClientBuilder {
     safe_client_builder(config).redirect(reqwest::redirect::Policy::none())
 }
@@ -676,7 +682,7 @@ mod tests {
         // A name resolving to a blocked address, without validate_url.
         for client in [
             safe_client(&with_allow_http()),
-            token_client_builder(&with_allow_http()).build().unwrap(),
+            token_client(&with_allow_http()),
         ] {
             assert!(client.get(&url).send().await.is_err());
         }
