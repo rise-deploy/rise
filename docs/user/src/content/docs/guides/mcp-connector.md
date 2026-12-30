@@ -95,12 +95,15 @@ Rise, check what it does, and confirm or deny. A page expires after 15 minutes.
 
 To deploy, the agent signs in a CLI with your confirmation:
 
-1. It runs `rise login --device` (optionally `--scope <project>=deploy`) and
-   passes the printed code to `approve_cli_login`.
-2. You open the confirmation page, check that the code matches the terminal,
+1. If `rise` isn't installed, it installs the version matching your Rise
+   server with mise; the connector tells it the exact command.
+2. It runs `rise login --device --url <rise>` (optionally
+   `--scope <project>=deploy`) and passes the printed code to
+   `approve_cli_login`.
+3. You open the confirmation page, check that the code matches the terminal,
    and confirm.
-3. The CLI is signed in with at most the access you allowed the connector to
-   approve, and the agent runs `rise deploy`.
+4. The CLI is signed in with at most the access you allowed the connector to
+   approve, and the agent runs `rise deployment create <project>`.
 
 A CLI signed in this way stays signed in only while the connector is connected.
 

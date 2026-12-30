@@ -26,14 +26,24 @@ use rmcp::{tool, tool_handler, tool_router, ErrorData, ServerHandler};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-const INSTRUCTIONS: &str = "\
-Rise deploys apps packaged as container images. This connector manages Rise \
-projects for the signed-in user: projects, environments, environment variables \
-and secrets, service accounts, custom domains, and existing deployments (inspect, \
-read logs, stop, roll back). It cannot build or deploy new code: hand that to \
-the `rise` CLI (`rise deployment create <project>`). Refer to everything by \
-name. A refusal saying the connector's access does not cover something means \
-the user did not grant it; tell them, rather than retrying.";
+/// What every client is told on connecting: what the connector is for, and
+/// how to deploy, which it can't, with the CLI matching this server.
+fn instructions(public_url: &str) -> String {
+    let version = env!("CARGO_PKG_VERSION");
+    format!(
+        "Rise deploys apps packaged as container images. This connector manages Rise \
+         projects for the signed-in user: projects, environments, environment variables \
+         and secrets, service accounts, custom domains, and existing deployments \
+         (inspect, read logs, stop, roll back). It cannot build or deploy new code: hand \
+         that to the `rise` CLI (`rise deployment create <project>`, run where the \
+         project's `rise.toml` is). If `rise` is not installed, install the version \
+         matching this server with `mise use -g github:rise-deploy/rise@v{version}`, \
+         then sign it in with `rise login --device --url {public_url}` and \
+         `approve_cli_login`. Refer to everything by name. A refusal saying the \
+         connector's access does not cover something means the user did not grant it; \
+         tell them, rather than retrying."
+    )
+}
 
 /// The connector's MCP server for one request.
 #[derive(Clone)]
@@ -369,6 +379,17 @@ impl ServerHandler for RiseMcp {
             .with_server_info(
                 Implementation::new("rise", env!("CARGO_PKG_VERSION")).with_title("Rise"),
             )
-            .with_instructions(INSTRUCTIONS)
+            .with_instructions(instructions(&self.state.public_url))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn instructions_name_the_matching_cli_and_this_server() {
+        let text = super::instructions("https://rise.example.com");
+        let version = env!("CARGO_PKG_VERSION");
+        assert!(text.contains(&format!("github:rise-deploy/rise@v{version}")));
+        assert!(text.contains("--url https://rise.example.com"));
     }
 }
