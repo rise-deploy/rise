@@ -65,6 +65,10 @@ impl GrantCache {
         state: &AppState,
         grant_id: Uuid,
     ) -> Result<Option<Arc<LiveGrant>>, anyhow::Error> {
+        // Turning the connector off ends what its grants approved, CLI logins included.
+        if !state.mcp_settings.enabled {
+            return Ok(None);
+        }
         let load = async { Ok(load_live_grant(state, grant_id).await?.map(Arc::new)) };
         self.grants
             .try_get_with(grant_id, load)

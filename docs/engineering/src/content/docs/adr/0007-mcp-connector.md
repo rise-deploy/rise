@@ -50,7 +50,8 @@ connector hands over to the CLI (§7).
 
 The backend (`backend` feature) serves one MCP endpoint at
 `<public_url>/mcp` over Streamable HTTP. It is off by default
-(`mcp.enabled: false`). The implementation lives in `src/server/mcp/`. It
+(`mcp.enabled: false`); turning it off also ends every CLI session a
+connector approved (§7). The implementation lives in `src/server/connector/`. It
 uses the official Rust SDK (`rmcp`) if that supports the protocol revision
 we target, and otherwise a thin hand-written JSON-RPC layer.
 
@@ -223,8 +224,10 @@ hold:
 - it names `from_deployment`;
 - it overrides nothing about what runs: no image, container spec, routes,
   env overrides, identity audiences, port, replicas or resources;
-- it doesn't copy the source's env snapshot (`use_source_env_vars`), which
-  would bring back values changed since, and sets no expiry;
+- it replays the source's own env snapshot (`use_source_env_vars`), so
+  variables changed since can't change what runs (an `operate` connector may
+  also hold `env-vars`, and `NODE_OPTIONS` alone would run code of its
+  choosing), and it sets no expiry;
 - the source is in the same project, environment and deployment group as the
   new deployment;
 - the source reached a running state there before.
@@ -238,8 +241,10 @@ Stopping a whole deployment group (`POST …/deployments/stop`) stays
 project-wide, as in ADR-0006 §5. An environment grant with `operate` stops
 single deployments in its environment.
 
-`operate` can only run code that has already run in that environment, put
-there by someone holding `deploy`. It can't introduce code, so §8's secrets
+`operate` can only run code and configuration that have already run in that
+environment, put there by someone holding `deploy`. A rollback therefore
+brings back the variable values the source ran with, including ones rotated
+since. It can't introduce code, so §8's secrets
 guarantees survive it. A rollback to an old debug build that printed its
 environment would expose secrets again. That build ran in the environment
 before, so the exposure isn't new.

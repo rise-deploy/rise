@@ -140,7 +140,6 @@ impl ClientResolver {
             return Ok(cached);
         }
         let document_error = ClientError::Document;
-        // HTTPS unless the operator relaxed `server.ssrf` for development.
         ssrf::validate_url(client_id, &self.ssrf)
             .await
             .map_err(|e| document_error(e.to_string()))?;
@@ -193,11 +192,11 @@ impl ClientResolver {
 }
 
 /// A `client_id` naming a metadata document: an HTTPS URL with a path
-/// (Client ID Metadata Document draft §3). Plain HTTP is recognized too so the
-/// SSRF policy, not this check, decides whether it may be fetched.
+/// (Client ID Metadata Document draft §3). Never plain HTTP, even where the
+/// SSRF policy allows it: its host would vouch for whatever is on the path.
 fn is_metadata_document_id(client_id: &str) -> bool {
     Url::parse(client_id).is_ok_and(|url| {
-        matches!(url.scheme(), "https" | "http")
+        url.scheme() == "https"
             && url.host_str().is_some()
             && url.path() != "/"
             && url.fragment().is_none()
@@ -531,6 +530,9 @@ mod tests {
         assert!(!is_metadata_document_id("https://claude.ai/"));
         assert!(!is_metadata_document_id("https://claude.ai"));
         assert!(!is_metadata_document_id("abc123"));
+        assert!(!is_metadata_document_id(
+            "http://tools.example.com/client.json"
+        ));
         assert!(!is_metadata_document_id("https://claude.ai/c.json#x"));
     }
 

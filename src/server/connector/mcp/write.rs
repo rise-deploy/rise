@@ -568,8 +568,8 @@ impl RiseMcp {
 
     #[tool(
         description = "Roll back: redeploy an earlier deployment's image in its environment and \
-                       group, with the project's current variables. Only a deployment that was \
-                       healthy there can be restored.",
+                       group, with the variables it ran with (not the project's current ones). \
+                       Only a deployment that was healthy there can be restored.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -602,6 +602,7 @@ impl RiseMcp {
                         Some(compact(&[
                             ("project", Some(json!(args.project))),
                             ("from_deployment", Some(json!(args.deployment_id))),
+                            ("use_source_env_vars", Some(json!(true))),
                             ("environment", source.get("environment").cloned()),
                             ("group", source.get("deployment_group").cloned()),
                         ])),

@@ -326,7 +326,7 @@ server (`/.well-known/oauth-authorization-server`, `/oauth/*`).
 
 ```yaml
 mcp:
-  enabled: false                    # Serve /mcp and the OAuth endpoints (default: false)
+  enabled: false                    # Serve /mcp and the OAuth endpoints (default: false); off also ends CLI logins a connector approved
   dynamic_client_registration: true # Accept RFC 7591 registrations at /oauth/register
   allowed_clients: []               # Client hosts allowed to connect; empty allows any
   access_token_ttl_seconds: 900     # Connector access token lifetime

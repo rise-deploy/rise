@@ -263,6 +263,9 @@ async fn connect(harness: &Harness, decision: Value) -> Value {
         .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(replay["error"], json!("invalid_grant"));
+    let mut tokens = tokens;
+    // For refreshing, which the client identifies itself on.
+    tokens["client_id"] = json!(client_id);
     tokens
 }
 
@@ -369,13 +372,24 @@ async fn refresh_rotates_and_reuse_ends_the_grant(pool: PgPool) {
     let (harness, _fixture) = harness(pool).await;
     let tokens = connect(&harness, json!({"access": {"kind": "full"}})).await;
     let first = tokens["refresh_token"].as_str().unwrap();
+    let client_id = tokens["client_id"].as_str().unwrap();
 
-    let (status, rotated) = harness
+    // The client must say who it is.
+    let (status, anonymous) = harness
         .post_form(
             "/oauth/token",
             &[("grant_type", "refresh_token"), ("refresh_token", first)],
         )
         .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(anonymous["error"], json!("invalid_request"));
+
+    let refresh = [
+        ("grant_type", "refresh_token"),
+        ("refresh_token", first),
+        ("client_id", client_id),
+    ];
+    let (status, rotated) = harness.post_form("/oauth/token", &refresh).await;
     assert_eq!(status, StatusCode::OK, "{rotated}");
     let access_token = rotated["access_token"].as_str().unwrap();
     assert_ne!(rotated["refresh_token"].as_str().unwrap(), first);
@@ -385,12 +399,7 @@ async fn refresh_rotates_and_reuse_ends_the_grant(pool: PgPool) {
     assert_eq!(status, StatusCode::OK, "{body}");
 
     // Presenting the rotated token again means it leaked: the grant ends.
-    let (status, reused) = harness
-        .post_form(
-            "/oauth/token",
-            &[("grant_type", "refresh_token"), ("refresh_token", first)],
-        )
-        .await;
+    let (status, reused) = harness.post_form("/oauth/token", &refresh).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(reused["error"], json!("invalid_grant"));
     let (status, _) = harness
@@ -815,7 +824,23 @@ async fn a_connector_signs_in_a_cli_within_its_ceiling(pool: PgPool) {
     let (status, _, _) = harness.get("/api/v1/projects/demo", &cli).await;
     assert_eq!(status, StatusCode::OK);
 
-    // ...until the user disconnects the connector that approved it.
+    // ...but not once the operator turns the connector off...
+    let mut off = fixture.state.clone();
+    off.mcp_settings = Arc::new(McpSettings::default());
+    let mut request = Request::builder()
+        .uri("/api/v1/projects/demo")
+        .body(Body::empty())
+        .unwrap();
+    request.headers_mut().extend(cli.clone());
+    let response = Router::new()
+        .nest("/api/v1", crate::server::api_router(&off))
+        .with_state(off)
+        .oneshot(request)
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+    // ...and not once the user disconnects the connector that approved it.
     let grant_id = crate::db::connector_grants::list_for_user(
         &fixture.state.db_pool,
         crate::db::users::find_by_email(&fixture.state.db_pool, "member@example.com")
@@ -1006,6 +1031,7 @@ async fn an_idle_grant_is_not_revived_by_a_refresh(pool: PgPool) {
             &[
                 ("grant_type", "refresh_token"),
                 ("refresh_token", refresh_token),
+                ("client_id", tokens["client_id"].as_str().unwrap()),
             ],
         )
         .await;

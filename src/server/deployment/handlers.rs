@@ -1090,10 +1090,10 @@ fn validate_resource_constraints(
     Ok(())
 }
 
-/// Whether a create request only re-runs code that already ran in the target
-/// environment: it names a source deployment, overrides nothing that changes
-/// what runs or what it can reach, and the source was healthy in that same
-/// environment.
+/// Whether a create request only re-runs what already ran in the target
+/// environment: it names a source deployment, replays the source's own env
+/// snapshot, overrides nothing that changes what runs or what it can reach,
+/// and the source was healthy in that same environment.
 fn overrides_nothing(payload: &CreateDeploymentRequest) -> bool {
     payload.image.is_none()
         && !payload.push_image
@@ -1105,8 +1105,9 @@ fn overrides_nothing(payload: &CreateDeploymentRequest) -> bool {
         && payload.replicas.is_none()
         && payload.cpu.is_none()
         && payload.memory.is_none()
-        // The source's env snapshot would bring back values changed since.
-        && !payload.use_source_env_vars
+        // The project's current variables could have been changed by whoever
+        // rolls back (e.g. `NODE_OPTIONS`): replay the source's own instead.
+        && payload.use_source_env_vars
         && payload.expires_in.is_none()
 }
 
@@ -3791,7 +3792,11 @@ mod tests {
     use std::collections::BTreeMap;
 
     fn rollback_request(extra: serde_json::Value) -> CreateDeploymentRequest {
-        let mut request = serde_json::json!({"project": "app", "from_deployment": "20260101-0000"});
+        let mut request = serde_json::json!({
+            "project": "app",
+            "from_deployment": "20260101-0000",
+            "use_source_env_vars": true,
+        });
         request
             .as_object_mut()
             .unwrap()
@@ -3820,7 +3825,7 @@ mod tests {
             serde_json::json!({"env_overrides": [{"key": "A", "value": "b"}]}),
             serde_json::json!({"identity_audiences": {"token": "https://example.com"}}),
             serde_json::json!({"containers": []}),
-            serde_json::json!({"use_source_env_vars": true}),
+            serde_json::json!({"use_source_env_vars": false}),
             serde_json::json!({"expires_in": "2h"}),
         ] {
             assert!(

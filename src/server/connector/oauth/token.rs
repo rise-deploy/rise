@@ -172,6 +172,10 @@ async fn refresh(state: &AppState, request: &TokenRequest) -> Result<Response, O
     let Some(refresh_token) = request.refresh_token.as_deref() else {
         return Err(OAuthError::invalid_request("refresh_token is required"));
     };
+    // Public clients identify themselves on refresh too (OAuth 2.1 §4.3.1).
+    let Some(client_id) = request.client_id.as_deref() else {
+        return Err(OAuthError::invalid_request("client_id is required"));
+    };
     let successor = random_secret();
     let idle_cutoff = chrono::Utc::now()
         - chrono::Duration::days(i64::from(state.mcp_settings.grant_idle_expiry_days));
@@ -214,11 +218,7 @@ async fn refresh(state: &AppState, request: &TokenRequest) -> Result<Response, O
             OAuthError::server_error()
         })?
         .ok_or_else(|| OAuthError::invalid_grant("The grant was revoked"))?;
-    if request
-        .client_id
-        .as_deref()
-        .is_some_and(|client_id| client_id != grant.client_id)
-    {
+    if client_id != grant.client_id {
         // Another client holds this client's refresh token: it leaked.
         tracing::warn!(grant = %grant.id, "Connector refresh token presented by another client");
         revoke_grant(state, grant.id).await;
