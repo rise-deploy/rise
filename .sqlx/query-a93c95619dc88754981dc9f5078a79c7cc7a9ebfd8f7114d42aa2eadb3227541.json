@@ -1,0 +1,43 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT t.grant_id,\n               t.rotated_at IS NOT NULL AS \"rotated!\",\n               (g.absolute_expires_at <= NOW() OR g.last_used_at < $2) AS \"expired!\"\n        FROM connector_refresh_tokens t\n        JOIN connector_grants g ON g.id = t.grant_id\n        WHERE t.token_hash = $1\n        FOR UPDATE OF t, g\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "grant_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "connector_refresh_tokens",
+            "name": "grant_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "rotated!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "expired!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Bytea",
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      false,
+      null,
+      null
+    ]
+  },
+  "hash": "a93c95619dc88754981dc9f5078a79c7cc7a9ebfd8f7114d42aa2eadb3227541"
+}

@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM connector_grants WHERE absolute_expires_at <= NOW() OR last_used_at < $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "1f560d0e69a6022c30362a8ff4c9e95ba1916eafce20dfe1c403dd277c3b761a"
+}

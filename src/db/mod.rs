@@ -1,4 +1,7 @@
 pub mod backend_events;
+pub mod connector_authorizations;
+pub mod connector_confirmations;
+pub mod connector_grants;
 pub mod container_observations;
 pub mod custom_domains;
 pub mod deployment_events;
@@ -10,6 +13,7 @@ pub mod env_vars;
 pub mod environments;
 pub mod extensions;
 pub mod models;
+pub mod oauth_clients;
 pub mod oauth_transient_state;
 pub mod organization_links;
 pub mod postgres_admin;

@@ -7,6 +7,25 @@ groups:
   - id: known-limitations
     title: Known limitations
 changes:
+  - id: mcp-connector
+    title: MCP connector for AI agents
+    type: feature
+    impact: configuration
+    details: |-
+      Rise can serve a remote MCP endpoint at `/mcp` and act as its OAuth 2.1
+      authorization server, so users connect Claude Code or another MCP client
+      to Rise and approve in the browser what the agent may do on their
+      behalf. It is off by default. It adds the `mcp` settings block, and a
+      database migration adds the connector's tables. Scoped sessions gain an
+      `operate` permission (stop and roll back deployments) and a `manage`
+      preset; a rollback within a scoped session now needs
+      `--use-source-env-vars`, since it replays the source's variables.
+    action: |-
+      Nothing, to keep it off. To turn it on, set `mcp.enabled: true`; review
+      `mcp.allowed_clients` and `mcp.dynamic_client_registration` to limit
+      which clients may connect, and the grant lifetimes. If your ingress
+      routes only selected paths to Rise, add `/mcp`, `/oauth/` and
+      `/.well-known/oauth-`; the Helm chart's default `/` covers them.
   - id: metacontroller-webhook-token
     title: Metacontroller authenticates to Rise with a token
     group: security-and-upgrade-guidance

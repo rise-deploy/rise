@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        UPDATE connector_confirmations SET status = $2, outcome = $3\n        WHERE id = $1 AND status = 'executing'\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "e885ad269e939f3e5485219f2eecb2293a63be1969a31320d4c7af1fe7206b91"
+}

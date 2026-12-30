@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 /// ("clear it"), a value becomes `Some(Some(v))` ("set it"), and the field
 /// being absent entirely is handled by `#[serde(default)]` before this
 /// function is even called, yielding the outer `None` ("leave unchanged").
-fn deserialize_double_option<'de, D, T>(d: D) -> Result<Option<Option<T>>, D::Error>
+pub(crate) fn deserialize_double_option<'de, D, T>(d: D) -> Result<Option<Option<T>>, D::Error>
 where
     D: serde::Deserializer<'de>,
     T: serde::Deserialize<'de>,
