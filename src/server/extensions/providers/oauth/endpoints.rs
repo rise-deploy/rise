@@ -18,7 +18,6 @@ pub(crate) struct OidcDiscoveryDocument {
 /// Resolved OAuth endpoints from spec or OIDC discovery.
 #[derive(Debug, Clone)]
 pub(crate) struct ResolvedEndpoints {
-    pub(crate) authorization_endpoint: String,
     pub(crate) token_endpoint: String,
 }
 
@@ -79,12 +78,11 @@ pub(crate) async fn resolve_oauth_endpoints(
     ssrf_config: &SsrfConfig,
 ) -> Result<ResolvedEndpoints, String> {
     // If both endpoints are provided in spec, use them directly
-    if let (Some(auth), Some(token)) = (
+    if let (Some(_), Some(token)) = (
         spec.explicit_authorization_endpoint(),
         spec.explicit_token_endpoint(),
     ) {
         return Ok(ResolvedEndpoints {
-            authorization_endpoint: auth.to_owned(),
             token_endpoint: token.to_owned(),
         });
     }
@@ -92,11 +90,11 @@ pub(crate) async fn resolve_oauth_endpoints(
     let discovery = fetch_oidc_discovery(&spec.issuer_url, ssrf_config).await?;
 
     // Use spec override if provided, otherwise use discovery
-    let authorization_endpoint = spec
-        .explicit_authorization_endpoint()
-        .map(str::to_owned)
-        .or(discovery.authorization_endpoint)
-        .ok_or_else(|| "No authorization_endpoint in spec or OIDC discovery".to_string())?;
+    if spec.explicit_authorization_endpoint().is_none()
+        && discovery.authorization_endpoint.is_none()
+    {
+        return Err("No authorization_endpoint in spec or OIDC discovery".to_string());
+    }
 
     let token_endpoint = spec
         .explicit_token_endpoint()
@@ -104,10 +102,7 @@ pub(crate) async fn resolve_oauth_endpoints(
         .or(discovery.token_endpoint)
         .ok_or_else(|| "No token_endpoint in spec or OIDC discovery".to_string())?;
 
-    Ok(ResolvedEndpoints {
-        authorization_endpoint,
-        token_endpoint,
-    })
+    Ok(ResolvedEndpoints { token_endpoint })
 }
 
 /// How long a fetched discovery document is reused; the same as oauthrelay's

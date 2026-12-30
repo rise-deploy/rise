@@ -1912,7 +1912,6 @@ impl AppState {
             crate::server::extensions::providers::oauth::OAuthProviderConfig {
                 db_pool: db_pool.clone(),
                 encryption_provider: encryption_provider_for_oauth,
-                ssrf_config: settings.server.ssrf.clone(),
                 api_domain: public_url.clone(),
             },
         );
