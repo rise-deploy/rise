@@ -75,6 +75,8 @@ spec:
         {{- if .Values.metacontroller.webhookToken.enabled }}
         - name: RISE_METACONTROLLER_WEBHOOK_TOKEN_SECRET
           value: {{ printf "%s/%s" .Release.Namespace (include "rise.webhookTokenSecretName" .) | quote }}
+        - name: RISE_METACONTROLLER_WEBHOOK_TOKEN_CREATE
+          value: {{ .Values.metacontroller.webhookToken.existingSecret | empty | quote }}
         {{- end }}
         {{- end }}
         {{- if .Values.postgresql.enabled }}

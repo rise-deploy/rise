@@ -134,9 +134,10 @@ metacontroller:
   # disable the token there if you run an older Metacontroller.
   webhookToken:
     enabled: true
-    # Secret name (default: "<fullname>-webhook-token"). An existing Secret is
-    # used as is; it needs a `token` key of at least 32 characters.
-    secretName: ""
+    # Name of a Secret you manage in the release namespace, with a `token` key of
+    # at least 32 characters. Rise then only reads it and gets no permission to
+    # create Secrets there. Empty: Rise creates "<fullname>-webhook-token".
+    existingSecret: ""
   # Namespace where an external metacontroller operator runs (for NetworkPolicy).
   # Only used when install=false. When install=true, the release namespace is used.
   # namespace: "metacontroller"
