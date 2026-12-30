@@ -4,6 +4,10 @@
 ARG RUST_VERSION=1.97
 FROM lukemathwalker/cargo-chef:latest-rust-${RUST_VERSION} AS chef
 WORKDIR /usr/src
+# Stages build in parallel on one shared registry cache mount, and Cargo's
+# automatic cache cleanup in one would delete crate sources another is
+# compiling.
+ENV CARGO_CACHE_AUTO_CLEAN_FREQUENCY=never
 
 # Install build dependencies for Debian (including perl and make for vendored OpenSSL build)
 RUN apt-get update && apt-get install -y \
