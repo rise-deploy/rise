@@ -74,7 +74,7 @@ Unlike the other two backends this one runs against **real AWS**. There is
 setup to do once per account before the first run.
 
 The infrastructure half of it -- does the install apply, converge, grant what
-Rise needs and tear down -- runs against an emulator on every pull request; see
+Rise needs and tear down -- runs against an emulator in CI; see
 [AWS Install Suite](#aws-install-suite). The runtime half cannot yet: LocalStack
 puts ECS behind a paid plan and Cloud Map behind its top one, and
 [Floci](https://github.com/floci-io/floci), which runs ECS tasks as real
@@ -234,8 +234,8 @@ a local AWS emulator, and then:
 3. **destroys it**, which must succeed: deletion protection, secret recovery
    windows and dependency order are the module's to get right.
 
-It needs no credentials, so CI runs it on every pull request, forks included
-(`E2E / AWS install (Floci)`). What it cannot say is whether Rise *runs* on
+It needs no credentials, so CI runs it wherever E2E runs, labeled pull requests
+from forks included (`E2E / AWS install (Floci)`). What it cannot say is whether Rise *runs* on
 ECS: Floci is started with ECS tasks, RDS, ELBv2 and EC2 mocked, so no
 container behind the install starts. That is the ECS suite's job.
 

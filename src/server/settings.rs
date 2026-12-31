@@ -466,6 +466,13 @@ pub struct ServerSettings {
     #[serde(default = "default_docs_dir")]
     pub docs_dir: Option<String>,
 
+    /// Directory of gzipped `rise` CLI binaries, `rise-<target>.gz`, served
+    /// under `/cli/` with an `install.sh` that picks the right one. Targets
+    /// without a binary here install from the matching GitHub release.
+    /// Defaults to the RISE_CLI_DIR environment variable.
+    #[serde(default = "default_cli_dir")]
+    pub cli_dir: Option<String>,
+
     /// SSRF validation configuration.
     #[serde(default)]
     pub ssrf: super::ssrf::SsrfConfig,
@@ -727,6 +734,10 @@ fn default_static_dir() -> Option<String> {
 
 fn default_docs_dir() -> Option<String> {
     std::env::var("RISE_DOCS_DIR").ok()
+}
+
+fn default_cli_dir() -> Option<String> {
+    std::env::var("RISE_CLI_DIR").ok()
 }
 
 fn default_jwt_claims() -> Vec<String> {

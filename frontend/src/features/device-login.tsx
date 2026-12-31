@@ -116,10 +116,10 @@ export function DeviceLogin() {
     };
 
     return (
-        <ApprovalPage title="Device login" sub={<>Confirm a <code>rise login --device</code> from your terminal.</>}>
+        <ApprovalPage title="Device login" sub="Sign in the Rise CLI.">
             {phase.kind === 'enter' && (
                 <>
-                    <PanelHead title="Enter the code shown in your terminal" />
+                    <PanelHead title="Enter the code from your terminal" />
                     <PanelBody>
                         <form onSubmit={submitCode} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
                             <Field label="Code">
@@ -147,17 +147,9 @@ export function DeviceLogin() {
                     <PanelHead title="Approve this login?" />
                     <PanelBody>
                         <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-                            <div
-                                className="mono"
-                                style={{
-                                    fontSize: 28,
-                                    fontWeight: 600,
-                                    letterSpacing: '0.12em',
-                                    textAlign: 'center',
-                                    padding: '8px 0',
-                                }}
-                            >
-                                {phase.request.user_code}
+                            <div className="r-code-box">
+                                <div className="label">Code in your terminal</div>
+                                <div className="code mono">{phase.request.user_code}</div>
                             </div>
                             <KV>
                                 {phase.request.client_name && <KVRow k="Device">{phase.request.client_name}</KVRow>}
@@ -176,8 +168,7 @@ export function DeviceLogin() {
                             />
                             {rowsProblem(full, rows) && <Alert tone="err" icon="info">{rowsProblem(full, rows)}</Alert>}
                             <Alert tone="warn" icon="info">
-                                Only approve if you just ran <code>rise login --device</code> yourself and this code
-                                matches the one in your terminal. Approving signs that terminal in as you, with the access above.
+                                Only approve if you just ran <code>rise login --device</code> and the code matches.
                             </Alert>
                             <ApprovalButtons
                                 approveLabel="Approve"
@@ -193,13 +184,13 @@ export function DeviceLogin() {
 
             {phase.kind === 'approved' && (
                 <ApprovalNotice tone="info" icon="check">
-                    Device approved. You can close this tab and return to your terminal.
+                    Approved. You can go back to your terminal.
                 </ApprovalNotice>
             )}
 
             {phase.kind === 'denied' && (
                 <ApprovalNotice tone="info" icon="close">
-                    Login denied. The terminal that requested it will not be signed in.
+                    Denied. The terminal won't be signed in.
                 </ApprovalNotice>
             )}
 

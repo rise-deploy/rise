@@ -33,7 +33,9 @@ Rise's Rust tests are split by what they need to run:
   itself is a binary you run, not a `cargo test` target — `cargo run
   --manifest-path tests/e2e/Cargo.toml`, gated on `RISE_E2E_BACKEND` (skips
   and exits 0 when unset). See the header comment in `tests/e2e/Cargo.toml`
-  and `tests/e2e/README.md` for the exact invocation per backend.
+  and `tests/e2e/README.md` for the exact invocation per backend. CI runs
+  the suites on `develop`, on manual runs, and on pull requests labeled
+  `e2e` (see `CONTRIBUTING.md`).
 
 ## ADR-0001 conformance suite
 

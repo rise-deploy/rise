@@ -17,7 +17,13 @@ This guide walks you through everything you need to deploy your first applicatio
 
 ## Installing the Rise CLI
 
-**With mise (preferred)** — downloads a pre-built binary from GitHub releases, no Rust toolchain required:
+**From your Rise server** — installs the CLI matching the server's version into `~/.local/bin` (set `RISE_INSTALL_DIR` to change it):
+
+```bash
+curl -fsSL https://rise.example.com/cli/install.sh | sh
+```
+
+**With mise** — downloads a pre-built binary from GitHub releases, no Rust toolchain required:
 
 ```bash
 mise use -g github:rise-deploy/rise

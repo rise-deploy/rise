@@ -625,6 +625,116 @@ fn pending_confirmation(body: &Value) -> (String, String) {
 }
 
 #[sqlx::test]
+async fn a_connector_asks_for_access_it_lacks(pool: PgPool) {
+    let (harness, _fixture) = harness(pool).await;
+    let tokens = connect(
+        &harness,
+        json!({"access": {"kind": "restricted", "grants": [{"project": "demo", "preset": "read"}]}}),
+    )
+    .await;
+    let token = tokens["access_token"].as_str().unwrap();
+    let set_var = json!({"project": "demo", "key": "GREETING", "value": "hello"});
+    let (_, body) = harness
+        .call_tool(token, "set_env_var", set_var.clone())
+        .await;
+    assert_eq!(body["result"]["isError"], json!(true), "{body}");
+    assert!(body.to_string().contains("request_access"), "{body}");
+
+    // What no connector may hold is refused before the user is asked.
+    let (_, body) = harness
+        .call_tool(
+            token,
+            "request_access",
+            json!({
+                "grants": [{"project": "demo", "preset": "develop"}],
+                "reason": "to deploy",
+            }),
+        )
+        .await;
+    assert_eq!(body["result"]["isError"], json!(true), "{body}");
+
+    let (_, body) = harness
+        .call_tool(
+            token,
+            "request_access",
+            json!({
+                "grants": [{"project": "demo", "permissions": ["env-vars"]}],
+                "cli_login": "develop",
+                "reason": "Set GREETING and deploy the app you asked for",
+            }),
+        )
+        .await;
+    let (id, _) = pending_confirmation(&body);
+    let (status, _, view) = harness
+        .get(
+            &format!("/api/v1/connector/confirmations/{id}"),
+            &harness.session,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{view}");
+    assert_eq!(view["action"]["kind"], json!("request_access"));
+    assert_eq!(
+        view["action"]["reason"],
+        json!("Set GREETING and deploy the app you asked for")
+    );
+    assert_eq!(view["current_access"]["cli_login"], json!(null), "{view}");
+
+    // Nothing widens before the user confirms.
+    let (_, body) = harness
+        .call_tool(token, "set_env_var", set_var.clone())
+        .await;
+    assert_eq!(body["result"]["isError"], json!(true), "{body}");
+
+    let (status, _, confirmed) = harness
+        .post_json(
+            &format!("/api/v1/connector/confirmations/{id}/confirm"),
+            &harness.session,
+            json!({}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{confirmed}");
+    let (_, body) = harness.call_tool(token, "set_env_var", set_var).await;
+    assert_ne!(body["result"]["isError"], json!(true), "{body}");
+    let (_, body) = harness.call_tool(token, "whoami", json!({})).await;
+    assert_eq!(
+        body["result"]["structuredContent"]["cli_login_limit"],
+        json!("develop"),
+        "{body}"
+    );
+}
+
+#[sqlx::test]
+async fn environment_colors_are_an_enum(pool: PgPool) {
+    let (harness, _fixture) = harness(pool).await;
+    let tokens = connect(
+        &harness,
+        json!({"access": {"kind": "restricted", "grants": [{"project": "demo", "preset": "manage"}]}}),
+    )
+    .await;
+    let token = tokens["access_token"].as_str().unwrap();
+    let (_, body) = harness
+        .call_tool(
+            token,
+            "create_environment",
+            json!({"project": "demo", "environment": "staging", "color": "amber"}),
+        )
+        .await;
+    assert!(body.to_string().contains("amber"), "{body}");
+    let (_, body) = harness
+        .call_tool(
+            token,
+            "create_environment",
+            json!({"project": "demo", "environment": "staging", "color": "yellow"}),
+        )
+        .await;
+    assert_eq!(
+        body["result"]["structuredContent"]["color"],
+        json!("yellow"),
+        "{body}"
+    );
+}
+
+#[sqlx::test]
 async fn secrets_the_model_must_not_see_are_entered_in_the_browser(pool: PgPool) {
     let (harness, fixture) = harness(pool).await;
     let tokens = connect(
@@ -799,6 +909,30 @@ async fn a_connector_signs_in_a_cli_within_its_ceiling(pool: PgPool) {
         )
         .await;
     let (id, _) = pending_confirmation(&body);
+
+    // A login asking for more than the ceiling is refused before the user
+    // is asked, saying what it asks beyond it.
+    let scoped: rise_backend_auth::session_scope::AccessRequest = serde_json::from_value(
+        json!({"kind": "restricted", "grants": [{"project": "demo", "preset": "develop"}]}),
+    )
+    .unwrap();
+    let too_much = flow
+        .start(Some("laptop"), None, Some(&scoped))
+        .await
+        .unwrap();
+    let (_, body) = harness
+        .call_tool(
+            token,
+            "approve_cli_login",
+            json!({"user_code": too_much.user_code}),
+        )
+        .await;
+    assert_eq!(body["result"]["isError"], json!(true), "{body}");
+    assert!(
+        body.to_string()
+            .contains("It asks for env-vars on 'demo', above this app's CLI limit ('deploy')"),
+        "{body}"
+    );
 
     // The CLI asked for everything; it gets `deploy` on the grant's projects.
     let (_, _, view) = harness

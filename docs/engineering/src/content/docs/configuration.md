@@ -199,6 +199,7 @@ server:
   rs256_private_key_pem: "..."  # Optional: RS256 private key (persists JWTs across restarts)
   rs256_public_key_pem: "..."   # Optional: RS256 public key (derived if not provided)
   docs_dir: "/var/rise/docs"   # Optional: directory containing built static documentation
+  cli_dir: "/var/lib/rise/cli" # Optional: gzipped CLI binaries served under /cli/
   trusted_proxies:             # Optional: proxies whose forwarded-address headers are believed
     - "10.0.0.0/8"
 ```
@@ -208,6 +209,11 @@ server:
 - In the container image, bundled user docs are copied to `/var/rise/docs`
 - In development, build `docs/user` and set this to the generated `docs/user/dist` directory if you want the backend to serve local docs
 - If not set, documentation endpoints return 404
+
+**CLI downloads (`cli_dir`):**
+- `GET /cli/install.sh` installs the CLI of this server's version: `curl -fsSL https://rise.example.com/cli/install.sh | sh`. Targets with a `rise-<target>.gz` in `cli_dir` download from Rise; others (macOS, or when `cli_dir` is unset) from the matching GitHub release
+- The container image ships static Linux binaries for x86_64 and aarch64 in `/var/lib/rise/cli` (`RISE_CLI_DIR`), so Linux machines and agents install without reaching GitHub
+- The MCP connector points agents at the script
 
 **Client address and trusted proxies (`trusted_proxies`):**
 - IP-keyed rate limits (device-login start, token exchange, OAuth extension endpoints, workload-token rejections) use the client address Rise resolves for each request. IPv6 clients are counted per /64, since a host with a /64 can rotate addresses within it; the device-login confirmation page still shows the full address.

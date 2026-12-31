@@ -417,6 +417,7 @@ pub async fn run_server(settings: settings::Settings) -> Result<()> {
     }
     let app = app
         .merge(frontend::routes::docs_routes())
+        .merge(frontend::cli::cli_routes())
         .merge(frontend::routes::frontend_routes())
         .with_state(state.clone())
         .layer(

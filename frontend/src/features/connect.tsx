@@ -2,7 +2,8 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { errorText, isApiError } from '../lib/api-error';
 import { REAUTH_FAILED, signInAgain } from '../lib/auth';
 import { useQueryParam } from '../lib/navigation';
-import { Alert, Field, KV, KVRow, PanelBody, PanelHead, Select } from '../components/r-ui';
+import { Alert, Avatar, colorFor, PanelBody, Select, Toggle } from '../components/r-ui';
+import { Icon } from '../components/icon';
 import { approveConnection, ConnectionRequest, denyConnection, getConnectionRequest } from '../lib/connector-api';
 import { ApprovalButtons, ApprovalLoading, ApprovalNotice, ApprovalPage } from './approval-page';
 import { AccessEditor, CONNECTOR_EXCLUDED, GrantRow, Preset, requestFromRows, rowsFromRequest, rowsProblem } from './device-access-editor';
@@ -17,17 +18,18 @@ const REAUTH_RETRY = `${REAUTH_FAILED} Then connect the app once more.`;
 
 /** What a connector may do on projects it creates. Never a preset that deploys. */
 const CREATED_PROJECT_PRESETS: { value: Preset; label: string }[] = [
-    { value: 'manage', label: 'Manage (configure, variables, service accounts, stop & roll back)' },
-    { value: 'read', label: 'Read' },
+    { value: 'manage', label: 'Manage — settings, variables, service accounts' },
+    { value: 'read', label: 'Read — view only' },
 ];
 
-const CLI_LOGIN_CEILINGS: { value: string; label: string }[] = [
-    { value: 'develop', label: 'Develop (deploy, logs, variables)' },
-    { value: 'deploy', label: 'Deploy' },
-    { value: 'read', label: 'Read' },
-    { value: 'manage', label: 'Manage' },
-    { value: 'admin', label: 'Admin' },
-    { value: 'full', label: 'Full access' },
+/** What a CLI it signs in may hold at most, from least to most. */
+export const CLI_LOGIN_CEILINGS: { value: string; label: string }[] = [
+    { value: 'read', label: 'Read — view only' },
+    { value: 'deploy', label: 'Deploy — deploy and view logs' },
+    { value: 'develop', label: 'Develop — deploy and edit variables' },
+    { value: 'manage', label: 'Manage — settings and variables, no deploys' },
+    { value: 'admin', label: 'Admin — everything in a project' },
+    { value: 'full', label: 'Full access — everything you can do' },
 ];
 
 /** A connector never deploys or reads values: drop what it asked for of those. */
@@ -41,17 +43,17 @@ function connectorRows(rows: GrantRow[]): GrantRow[] {
 /** What each `?error=` code from `/oauth/authorize` means. Unknown codes get
  * a generic message: the page never shows text taken from the URL. */
 const AUTHORIZE_ERRORS: Record<string, string> = {
-    missing_client: 'The app did not say which client it is.',
-    client_lookup_failed: 'Rise could not look up this app. Try again.',
-    unknown_client: 'Rise does not know this app. Try connecting it again from the app.',
-    client_document: "Rise could not read this app's metadata document.",
-    client_not_allowed: 'This app is not allowed to connect to Rise.',
-    unregistered_redirect: "The app's redirect address is not registered for it.",
-    missing_redirect: 'The app did not say where to return after you approve.',
+    missing_client: "This app didn't identify itself.",
+    client_lookup_failed: "Couldn't look up this app. Try again.",
+    unknown_client: 'Unknown app. Connect it again from the app.',
+    client_document: "Couldn't verify this app.",
+    client_not_allowed: "This app isn't allowed to connect.",
+    unregistered_redirect: "This app's return address doesn't match.",
+    missing_redirect: "This app didn't say where to return.",
 };
 
 function authorizeErrorMessage(code: string): string {
-    return AUTHORIZE_ERRORS[code] ?? 'The app sent a request Rise could not use.';
+    return AUTHORIZE_ERRORS[code] ?? "This request isn't valid.";
 }
 
 /**
@@ -67,7 +69,7 @@ export function Connect() {
             ? { kind: 'error', message: authorizeErrorMessage(authorizeError) }
             : requestId
               ? { kind: 'loading' }
-              : { kind: 'error', message: 'This page is opened by an app connecting to Rise.' },
+              : { kind: 'error', message: "Open this page from the app you're connecting." },
     );
     const [busy, setBusy] = useState(false);
     const [full, setFull] = useState(false);
@@ -100,7 +102,7 @@ export function Connect() {
         const rowProblem = rowsProblem(full, rows, true);
         if (rowProblem) return rowProblem;
         if (!full && rows.length === 0 && !createProjects) {
-            return 'Grant access to at least one project, or let the app create projects.';
+            return 'Choose a project, or allow creating projects.';
         }
         return null;
     })();
@@ -128,38 +130,39 @@ export function Connect() {
     return (
         <ApprovalPage
             title="Connect an app"
-            sub="An AI agent or app asks to work with Rise on your behalf."
+            sub="An app wants to use your Rise account."
             maxWidth={640}
         >
             {phase.kind === 'loading' && <ApprovalLoading />}
 
-            {phase.kind === 'confirm' && (
-                <>
-                    <PanelHead
-                        title={`Allow ${phase.request.client.name} to use Rise?`}
-                        sub="It acts as you, within what you allow here. It can't deploy new code or read secret values."
-                    />
+            {phase.kind === 'confirm' && (() => {
+                const { client } = phase.request;
+                return (
                     <PanelBody>
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-                            <KV>
-                                <KVRow k="App">{phase.request.client.name}</KVRow>
-                                <KVRow k={phase.request.client.verified ? 'Published by' : 'Returns to'}>
-                                    <span className="mono">{phase.request.client.host}</span>
-                                </KVRow>
-                                <KVRow k="Expires">
-                                    After {phase.request.grant_idle_expiry_days} days unused, at most{' '}
-                                    {phase.request.grant_absolute_expiry_days} days
-                                </KVRow>
-                            </KV>
-                            {!phase.request.client.verified && (
+                        <div className="r-approval">
+                            <div className="r-approval-app">
+                                <Avatar label={client.name} color={colorFor(client.host)} size={40} />
+                                <div style={{ minWidth: 0 }}>
+                                    <div className="name">{client.name} wants access to your account</div>
+                                    <div className={client.verified ? 'host verified' : 'host'}>
+                                        {client.verified && <Icon name="check" size={12} />}
+                                        <span className="mono">{client.host}</span>
+                                        {client.verified ? ' · verified' : ' · unverified'}
+                                    </div>
+                                </div>
+                            </div>
+                            {client.verified ? (
+                                <Alert tone="info" icon="lock">
+                                    It can't deploy or see secret values.
+                                </Alert>
+                            ) : (
                                 <Alert tone="warn" icon="info">
-                                    Rise can't verify who publishes this app: its name is its own claim. Only continue
-                                    if you just connected it yourself and expect to return to{' '}
-                                    <span className="mono">{phase.request.client.host}</span>.
+                                    Rise can't verify this app. Only continue if you just connected it yourself.
                                 </Alert>
                             )}
 
-                            <Field label="Existing projects">
+                            <div className="r-approval-section">
+                                <h2 className="r-section-label">Projects</h2>
                                 <AccessEditor
                                     requested={phase.request.requested_access}
                                     full={full}
@@ -170,60 +173,59 @@ export function Connect() {
                                         setRows(nextRows);
                                     }}
                                 />
-                            </Field>
-
-                            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                                <label style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-                                    <input
-                                        type="checkbox"
-                                        checked={createProjects}
-                                        onChange={(e) => setCreateProjects(e.target.checked)}
-                                    />
-                                    Create projects, with this access to the projects it creates:
-                                </label>
-                                {createProjects && (
-                                    <Select
-                                        value={createdPreset}
-                                        onChange={(value) => setCreatedPreset(value as Preset)}
-                                        options={CREATED_PROJECT_PRESETS}
-                                    />
-                                )}
                             </div>
 
-                            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                                <label style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-                                    <input type="checkbox" checked={cliLogin} onChange={(e) => setCliLogin(e.target.checked)} />
-                                    Ask to sign in a Rise CLI for you, at most with:
-                                </label>
-                                {cliLogin && (
-                                    <>
+                            <div className="r-approval-section">
+                                <h2 className="r-section-label">Also allow</h2>
+                                <div className="r-toggles">
+                                    <Toggle
+                                        on={createProjects}
+                                        onChange={setCreateProjects}
+                                        title="Create projects"
+                                        text="With this access to the projects it creates"
+                                    >
+                                        <Select
+                                            value={createdPreset}
+                                            onChange={(value) => setCreatedPreset(value as Preset)}
+                                            options={CREATED_PROJECT_PRESETS}
+                                        />
+                                    </Toggle>
+                                    <Toggle
+                                        on={cliLogin}
+                                        onChange={setCliLogin}
+                                        title="Sign in the Rise CLI"
+                                        text="Needed to deploy. You approve each sign-in."
+                                    >
                                         <Select value={cliCeiling} onChange={setCliCeiling} options={CLI_LOGIN_CEILINGS} />
-                                        <div style={{ fontSize: 12.5, color: 'var(--text-muted)' }}>
-                                            Each CLI login still needs your confirmation in the browser. A CLI can deploy.
+                                        <div className="note">
+                                            The most a CLI can do.
                                         </div>
-                                    </>
-                                )}
+                                    </Toggle>
+                                </div>
                             </div>
 
-                            {problem && <Alert tone="err" icon="info">{problem}</Alert>}
-                            <ApprovalButtons
-                                approveLabel="Allow"
-                                busy={busy}
-                                disabled={problem !== null}
-                                onApprove={() => decide(phase.request, true)}
-                                onDeny={() => decide(phase.request, false)}
-                            />
-                            <div style={{ fontSize: 12.5, color: 'var(--text-muted)' }}>
-                                You can disconnect it any time from your profile.
+                            <div className="r-approval-foot">
+                                {problem && <Alert tone="err" icon="info">{problem}</Alert>}
+                                <ApprovalButtons
+                                    approveLabel="Allow"
+                                    busy={busy}
+                                    disabled={problem !== null}
+                                    onApprove={() => decide(phase.request, true)}
+                                    onDeny={() => decide(phase.request, false)}
+                                />
+                                <div className="note">
+                                    Access ends after {phase.request.grant_idle_expiry_days} days without use (
+                                    {phase.request.grant_absolute_expiry_days} at most). Disconnect anytime in your profile.
+                                </div>
                             </div>
                         </div>
                     </PanelBody>
-                </>
-            )}
+                );
+            })()}
 
             {phase.kind === 'redirecting' && (
                 <ApprovalNotice tone="info" icon={phase.approved ? 'check' : 'close'}>
-                    {phase.approved ? 'Connected. Returning to the app…' : 'Denied. Returning to the app…'}
+                    {phase.approved ? 'Connected. Taking you back…' : 'Denied. Taking you back…'}
                 </ApprovalNotice>
             )}
 

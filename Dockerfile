@@ -4,6 +4,10 @@
 ARG RUST_VERSION=1.97
 FROM lukemathwalker/cargo-chef:latest-rust-${RUST_VERSION} AS chef
 WORKDIR /usr/src
+# Stages build in parallel on one shared registry cache mount, and Cargo's
+# automatic cache cleanup in one would delete crate sources another is
+# compiling.
+ENV CARGO_CACHE_AUTO_CLEAN_FREQUENCY=never
 
 # Install build dependencies for Debian (including perl and make for vendored OpenSSL build)
 RUN apt-get update && apt-get install -y \
@@ -113,6 +117,52 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     cp target/release/rise /usr/local/bin/rise && \
     rm -rf target
 
+# Stage 3c: Static Linux CLIs for both architectures, which the server serves
+# under /cli/ for `curl <rise>/cli/install.sh | sh`. musl and zig make them
+# cross-compile from either build host and run on any Linux.
+FROM chef AS cli-dist
+
+ARG ZIG_VERSION=0.14.1
+ARG ZIG_SHA256_X86_64=24aeeec8af16c381934a6cd7d95c807a8cb2cf7df9fa40d359aa884195c4716c
+ARG ZIG_SHA256_AARCH64=f7a654acc967864f7a050ddacfaa778c7504a0eca8d2b678839c21eea47c992b
+ARG CARGO_ZIGBUILD_VERSION=0.25.1
+RUN set -eu; \
+    arch="$(uname -m)"; \
+    case "$arch" in \
+        x86_64) sha="$ZIG_SHA256_X86_64" ;; \
+        aarch64) sha="$ZIG_SHA256_AARCH64" ;; \
+        *) echo "unsupported build host $arch" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSL -o /tmp/zig.tar.xz \
+        "https://ziglang.org/download/${ZIG_VERSION}/zig-${arch}-linux-${ZIG_VERSION}.tar.xz"; \
+    echo "${sha}  /tmp/zig.tar.xz" | sha256sum -c -; \
+    mkdir /opt/zig; \
+    tar -xJf /tmp/zig.tar.xz -C /opt/zig --strip-components=1; \
+    rm /tmp/zig.tar.xz
+ENV PATH="/opt/zig:${PATH}"
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    cargo install --locked cargo-zigbuild --version "${CARGO_ZIGBUILD_VERSION}" && \
+    rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl
+
+COPY Cargo.toml Cargo.lock ./
+COPY crates ./crates
+COPY src ./src
+COPY migrations ./migrations
+COPY static ./static
+COPY .sqlx ./.sqlx
+COPY scripts/refresh-cargo-source-mtimes.sh ./scripts/refresh-cargo-source-mtimes.sh
+
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/usr/local/cargo/git \
+    --mount=type=cache,id=rise-cli-dist-target,target=/usr/src/target,sharing=locked \
+    scripts/refresh-cargo-source-mtimes.sh && \
+    mkdir /dist && \
+    for target in x86_64-unknown-linux-musl aarch64-unknown-linux-musl; do \
+        SQLX_OFFLINE=true cargo zigbuild --release --no-default-features --features cli \
+            --bin rise --target "$target" && \
+        gzip -9 -c "target/$target/release/rise" > "/dist/rise-$target.gz" || exit 1; \
+    done
+
 # Stage 4: Create the final, smaller image (match builder's Debian version)
 FROM debian:trixie-slim AS rise
 
@@ -141,11 +191,16 @@ COPY --from=builder /usr/src/static /var/lib/rise/static
 # Copy built user documentation for serving via docs_dir
 COPY --from=user-docs-builder /usr/src/docs/user/dist /var/rise/docs
 
+# The CLI for each Linux architecture, served under /cli/. The CLI links no
+# BSL code, and its license texts are already in /usr/share/doc/rise.
+COPY --from=cli-dist /dist /var/lib/rise/cli
+
 # Default config location/run mode for containerized execution
 ENV RISE_CONFIG_DIR=/etc/rise
 ENV RISE_CONFIG_RUN_MODE=production
 ENV RISE_STATIC_DIR=/var/lib/rise/static
 ENV RISE_DOCS_DIR=/var/rise/docs
+ENV RISE_CLI_DIR=/var/lib/rise/cli
 
 # Expose the application port
 EXPOSE 3000

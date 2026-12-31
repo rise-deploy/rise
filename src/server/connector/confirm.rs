@@ -3,7 +3,8 @@
 //! Some actions are too consequential, or need input the model must not
 //! see, to run on the model's word: deleting a project or environment,
 //! entering a secret value, trusting a CI identity to deploy (creating or
-//! changing a service account), and signing in a Rise CLI. The tool records the
+//! changing a service account), signing in a Rise CLI, and widening the
+//! connector's own access. The tool records the
 //! action and hands the agent a link; the user opens it in a browser signed
 //! in to Rise as the grant's own user, sees what the action does, and
 //! confirms or denies. Only then does Rise carry it out, through the typed
@@ -12,6 +13,7 @@
 use std::collections::BTreeMap;
 
 use crate::db::connector_confirmations::{self, Confirmation, ConfirmationStatus};
+use crate::db::connector_grants;
 use crate::server::auth::context::{AuthContext, SessionDetails};
 use crate::server::auth::device::DeviceFlow;
 use crate::server::auth::session_scope::compile_grant;
@@ -27,7 +29,7 @@ use axum::extract::{Path, State};
 use axum::http::{Method, StatusCode};
 use axum::{Extension, Json};
 use chrono::{DateTime, Utc};
-use rise_backend_auth::session_scope::{AccessRequest, Grant};
+use rise_backend_auth::session_scope::{AccessRequest, Grant, Permission};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -65,6 +67,15 @@ pub enum Action {
         claims: BTreeMap<String, String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         allowed_environments: Option<Vec<String>>,
+    },
+    /// Widen the connector's own grant: reach more projects, or sign in
+    /// CLIs with more. `reason` is the agent's, shown as its claim.
+    RequestAccess {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        grants: Vec<Grant>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cli_login: Option<String>,
+        reason: String,
     },
     /// Change who a service account trusts; `None` keeps a field.
     UpdateServiceAccount {
@@ -113,6 +124,29 @@ impl Action {
             } => format!(
                 "Confirm in Rise to let CI tokens from {issuer_url} deploy the project {project}"
             ),
+            Action::RequestAccess {
+                grants, cli_login, ..
+            } => {
+                let mut asks: Vec<String> = grants
+                    .iter()
+                    .map(|grant| {
+                        let what = grant
+                            .permission_set()
+                            .iter()
+                            .map(|p| p.name())
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        format!("{} ({what})", grant.target_label())
+                    })
+                    .collect();
+                if let Some(limit) = cli_login {
+                    asks.push(format!("CLI sign-ins up to {limit}"));
+                }
+                format!(
+                    "Confirm in Rise to give this app more access: {}",
+                    asks.join("; ")
+                )
+            }
             Action::UpdateServiceAccount {
                 project,
                 service_account,
@@ -199,7 +233,7 @@ pub struct CliLoginView {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub client_ip: Option<String>,
     pub requested_at: DateTime<Utc>,
-    /// What the CLI session would hold.
+    /// What the CLI session would hold, or what it asks for if it can't be approved.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub access: Option<AccessRequest>,
     /// Why it can't be approved as asked, if it can't.
@@ -220,6 +254,16 @@ pub struct ConfirmationView {
     pub reauth_required: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cli_login: Option<CliLoginView>,
+    /// What the connector holds now, for a `request_access`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub current_access: Option<CurrentAccessView>,
+}
+
+/// A connector's access before a `request_access` widens it.
+#[derive(Debug, Serialize)]
+pub struct CurrentAccessView {
+    pub access: AccessRequest,
+    pub cli_login: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -266,7 +310,7 @@ fn action_of(confirmation: &Confirmation) -> Result<Action, ServerError> {
 /// What a CLI login approved through `principal`'s grant may hold: the
 /// device login's own request, within the grant's `cli_login` ceiling and,
 /// for a restricted grant, its projects. Errors say why it can't be.
-fn cli_login_access(
+pub(crate) fn cli_login_access(
     principal: &ConnectorPrincipal,
     requested: AccessRequest,
 ) -> Result<AccessRequest, String> {
@@ -320,10 +364,17 @@ fn cli_login_access(
                     ));
                 }
                 if let Some(preset) = preset {
-                    if !grant.permission_set().is_subset(&preset.permissions()) {
+                    let allowed = preset.permissions();
+                    let beyond: Vec<&str> = grant
+                        .permission_set()
+                        .difference(&allowed)
+                        .map(|p| p.name())
+                        .collect();
+                    if !beyond.is_empty() {
                         return Err(format!(
-                            "The login asks for more than `{ceiling}` on '{}'",
-                            grant.project
+                            "It asks for {} on '{}', above this app's CLI limit ('{ceiling}')",
+                            beyond.join(", "),
+                            grant.target_label()
                         ));
                     }
                 }
@@ -356,16 +407,21 @@ pub async fn lookup(
                     client_ip: None,
                     requested_at: confirmation.created_at,
                     access: None,
-                    problem: Some("The CLI login is no longer waiting: start it again".into()),
+                    problem: Some("This sign-in expired. Start it again".into()),
                 },
                 Some(device) => {
-                    let access = cli_login_access(&principal, device.requested_access);
+                    // What it would hold, or what it asks for when it can't be approved.
+                    let (access, problem) =
+                        match cli_login_access(&principal, device.requested_access.clone()) {
+                            Ok(access) => (access, None),
+                            Err(problem) => (device.requested_access, Some(problem)),
+                        };
                     CliLoginView {
                         client_name: device.client_name,
                         client_ip: device.client_ip,
                         requested_at: device.created_at,
-                        problem: access.as_ref().err().cloned(),
-                        access: access.ok(),
+                        access: Some(access),
+                        problem,
                     }
                 }
             })
@@ -373,6 +429,13 @@ pub async fn lookup(
         _ => None,
     };
     let grant = &principal.0.grant;
+    let current_access = match &action {
+        Action::RequestAccess { .. } => Some(CurrentAccessView {
+            access: access_of(grant)?,
+            cli_login: grant.cli_login.clone(),
+        }),
+        _ => None,
+    };
     Ok(Json(ConfirmationView {
         id,
         client: ClientView::from(grant),
@@ -382,6 +445,7 @@ pub async fn lookup(
         expires_at: confirmation.expires_at,
         reauth_required: !may_approve(&auth, details),
         cli_login,
+        current_access,
     }))
 }
 
@@ -446,6 +510,9 @@ pub async fn confirm(
             .await
             .map(|()| "The CLI is signed in".to_string())
             .map_err(|e| e.message),
+        Action::RequestAccess {
+            grants, cli_login, ..
+        } => widen(&state, user, &principal, grants, cli_login.as_deref()).await,
         other => execute(&state, &principal, other, value.as_deref()).await,
     };
     let (status, outcome) = match &result {
@@ -470,6 +537,91 @@ pub async fn confirm(
         })),
         Err(message) => Err(ServerError::bad_request(message)),
     }
+}
+
+/// Check a `request_access` before it is recorded or carried out: it may
+/// only ask for what a connector may hold, on projects `user` can reach.
+pub(crate) async fn check_access_request(
+    state: &AppState,
+    user: &crate::db::User,
+    principal: &ConnectorPrincipal,
+    grants: &[Grant],
+    cli_login: Option<&str>,
+) -> Result<(), ServerError> {
+    if grants.is_empty() && cli_login.is_none() {
+        return Err(ServerError::bad_request(
+            "Ask for at least one project grant or a CLI sign-in limit",
+        ));
+    }
+    if !grants.is_empty() {
+        if principal.0.grant.authorization_details.is_none() {
+            return Err(ServerError::bad_request(
+                "This connection already reaches every project the user can",
+            ));
+        }
+        for grant in grants {
+            let set = grant.permission_set();
+            if set.contains(&Permission::Deploy) || set.contains(&Permission::Secrets) {
+                return Err(ServerError::bad_request(format!(
+                    "A connector can't hold `deploy` or `secrets` (asked on '{}'). To deploy, \
+                     ask for a CLI sign-in limit that deploys and sign in a CLI",
+                    grant.target_label()
+                )));
+            }
+        }
+        compile_grant(
+            state,
+            user,
+            &AccessRequest::Restricted {
+                grants: grants.to_vec(),
+            },
+        )
+        .await?;
+    }
+    if let Some(limit) = cli_login {
+        CliLoginCeiling::try_from(limit.to_string()).map_err(ServerError::bad_request)?;
+    }
+    Ok(())
+}
+
+/// Widen the connector's grant with a confirmed `request_access`.
+async fn widen(
+    state: &AppState,
+    user: &crate::db::User,
+    principal: &ConnectorPrincipal,
+    grants: &[Grant],
+    cli_login: Option<&str>,
+) -> Result<String, String> {
+    let id = principal.0.grant.id;
+    check_access_request(state, user, principal, grants, cli_login)
+        .await
+        .map_err(|e| e.message)?;
+    let failed = |e: anyhow::Error| {
+        tracing::error!("Failed to widen connector grant {id}: {e:?}");
+        "Couldn't update the app's access".to_string()
+    };
+    if !grants.is_empty() {
+        let added = compile_grant(
+            state,
+            user,
+            &AccessRequest::Restricted {
+                grants: grants.to_vec(),
+            },
+        )
+        .await
+        .map_err(|e| e.message)?
+        .unwrap_or_default();
+        connector_grants::extend_details(&state.db_pool, id, &json!(added))
+            .await
+            .map_err(failed)?;
+    }
+    if let Some(limit) = cli_login {
+        connector_grants::set_cli_login(&state.db_pool, id, Some(limit))
+            .await
+            .map_err(failed)?;
+    }
+    state.connector.grants.invalidate(id).await;
+    Ok("Access updated".to_string())
 }
 
 /// Carry out a confirmed action through the typed API, as the connector.
@@ -569,7 +721,9 @@ async fn execute(
                     .await?;
                 Ok(format!("Updated {service_account}"))
             }
-            Action::CliLogin { .. } => unreachable!("CLI logins are approved by the caller"),
+            Action::CliLogin { .. } | Action::RequestAccess { .. } => {
+                unreachable!("CLI logins and access requests are carried out by the caller")
+            }
         }
     };
     call.await

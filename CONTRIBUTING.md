@@ -46,6 +46,13 @@ changes go through `cargo audit` and `cargo deny`. The full list lives in one
 place, [CLAUDE.md § Before Commit & Push](CLAUDE.md#before-commit--push);
 `mise run lint` runs most of the CI sweep.
 
+On a pull request, CI runs the quality checks only. Add the **`e2e`** label to
+also build the image and run the end-to-end suites, or **`image`** to build and
+publish the image alone (as `ghcr.io/rise-deploy/rise:pr-<number>-<sha>`) to
+try it somewhere. A change to the `Dockerfile` builds the image without a
+label. Pushes to `develop`, tags and manual runs (*Run workflow*) build and
+test everything.
+
 ## Branching
 
 `develop` is the default branch. Target the branch your feature branch was

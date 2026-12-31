@@ -37,11 +37,12 @@ fn instructions(public_url: &str) -> String {
          (inspect, read logs, stop, roll back). It cannot build or deploy new code: hand \
          that to the `rise` CLI (`rise deployment create <project>`, run where the \
          project's `rise.toml` is). If `rise` is not installed, install the version \
-         matching this server with `mise use -g github:rise-deploy/rise@v{version}`, \
-         then sign it in with `rise login --device --url {public_url}` and \
+         matching this server with `curl -fsSL {public_url}/cli/install.sh | sh` (or \
+         `mise use -g github:rise-deploy/rise@v{version}`), then sign it in with \
+         `rise login --device --url {public_url}` and \
          `approve_cli_login`. Refer to everything by name. A refusal saying the \
-         connector's access does not cover something means the user did not grant it; \
-         tell them, rather than retrying."
+         connector's access does not cover something means the user did not grant it: \
+         ask them for it with `request_access`, saying why, rather than retrying."
     )
 }
 
@@ -168,6 +169,7 @@ impl RiseMcp {
                 || grant.authorization_details.is_none(),
             "created_projects_preset": grant.create_projects,
             "may_approve_cli_logins": grant.cli_login.is_some(),
+            "cli_login_limit": grant.cli_login,
             "connection_expires_at": expires_at(grant, &self.state.mcp_settings),
         })))
     }
@@ -391,5 +393,6 @@ mod tests {
         let version = env!("CARGO_PKG_VERSION");
         assert!(text.contains(&format!("github:rise-deploy/rise@v{version}")));
         assert!(text.contains("--url https://rise.example.com"));
+        assert!(text.contains("curl -fsSL https://rise.example.com/cli/install.sh | sh"));
     }
 }

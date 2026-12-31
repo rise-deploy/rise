@@ -298,21 +298,19 @@ impl ClientMetadata {
                 )))
             }
         }
+        // A client may list grant and response types Rise doesn't serve; they
+        // go unused (RFC 7591 §2). It must be able to use the code flow.
         if let Some(grant_types) = &self.grant_types {
-            if !grant_types.iter().any(|g| g == "authorization_code")
-                || grant_types
-                    .iter()
-                    .any(|g| g != "authorization_code" && g != "refresh_token")
-            {
+            if !grant_types.iter().any(|g| g == "authorization_code") {
                 return Err(MetadataError::Metadata(
-                    "grant_types may only be 'authorization_code' and 'refresh_token'".into(),
+                    "grant_types must include 'authorization_code'".into(),
                 ));
             }
         }
         if let Some(response_types) = &self.response_types {
-            if response_types.iter().any(|r| r != "code") {
+            if !response_types.iter().any(|r| r == "code") {
                 return Err(MetadataError::Metadata(
-                    "response_types may only be 'code'".into(),
+                    "response_types must include 'code'".into(),
                 ));
             }
         }
@@ -532,6 +530,32 @@ mod tests {
         let mut implicit = metadata(&["https://app.example/cb"]);
         implicit.grant_types = Some(vec!["implicit".into()]);
         assert!(implicit.validate().is_err());
+    }
+
+    #[test]
+    fn grant_and_response_types_rise_does_not_serve_are_ignored() {
+        // Claude's metadata document, as served.
+        let claude: ClientMetadata = serde_json::from_value(serde_json::json!({
+            "client_id": "https://claude.ai/oauth/mcp-oauth-client-metadata",
+            "client_name": "Claude",
+            "client_uri": "https://claude.ai",
+            "redirect_uris": ["https://claude.ai/api/mcp/auth_callback"],
+            "grant_types": [
+                "authorization_code",
+                "refresh_token",
+                "urn:ietf:params:oauth:grant-type:jwt-bearer"
+            ],
+            "response_types": ["code"],
+            "token_endpoint_auth_method": "none"
+        }))
+        .unwrap();
+        let registration = claude.validate().unwrap();
+        assert_eq!(registration.client_name.as_deref(), Some("Claude"));
+        assert!(!registration.native);
+
+        let mut token_only = metadata(&["https://app.example/cb"]);
+        token_only.response_types = Some(vec!["token".into()]);
+        assert!(token_only.validate().is_err());
     }
 
     #[test]

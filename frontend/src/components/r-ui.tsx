@@ -1272,3 +1272,35 @@ export function Tooltip({ content, children, focusable = false }: { content: Rea
         </span>
     );
 }
+
+/** A selectable card in a `.r-choice-grid`: one of a few options, each with a title and a line of text. */
+export function Choice({ selected, onClick, icon, img, title, text }: { selected: boolean; onClick: () => void; icon?: string; img?: string; title: string; text: string }) {
+    return (
+        <button type="button" className={cx('r-choice', selected && 'on')} onClick={onClick} aria-pressed={selected}>
+            {img ? <img src={img} alt="" width={26} height={26} /> : icon ? <span className="r-choice-icon"><Icon name={icon} size={15} /></span> : null}
+            <span className="title">{title}</span>
+            {text && <span className="text">{text}</span>}
+            {selected && <span className="check"><Icon name="check" size={12} /></span>}
+        </button>
+    );
+}
+
+/**
+ * A switch with a title and a line of text, in a `.r-toggles` group.
+ * `children` are shown under it while it is on, e.g. the option it enables.
+ */
+export function Toggle({ on, locked, disabled, onChange, title, text, children }: { on: boolean; locked?: boolean; disabled?: boolean; onChange?: (v: boolean) => void; title: string; text: React.ReactNode; children?: React.ReactNode }) {
+    return (
+        <div className="r-toggle-item">
+            <label className={cx('r-toggle-row', (locked || disabled) && 'locked')}>
+                <span className="body">
+                    <span className="title">{title}{locked && <span className="muted"> · always on</span>}</span>
+                    <span className="text">{text}</span>
+                </span>
+                <input type="checkbox" role="switch" checked={on} disabled={locked || disabled} onChange={e => onChange?.(e.target.checked)} />
+                <span className="r-switch" aria-hidden />
+            </label>
+            {on && children && <div className="r-toggle-extra">{children}</div>}
+        </div>
+    );
+}
