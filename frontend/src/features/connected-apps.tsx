@@ -46,7 +46,7 @@ export function ConnectedApps() {
 
     return (
         <Panel>
-            <PanelHead title="Connected apps" sub="AI agents and apps you allowed to use Rise for you." />
+            <PanelHead title="Connected apps" sub="Apps that can use your Rise account." />
             <PanelBody>
                 {error && <Alert tone="err" icon="info">{error}</Alert>}
                 {grants === null && !error && <span className="r-spinner" />}
@@ -93,7 +93,7 @@ export function ConnectedApps() {
                 onConfirm={revoke}
                 loading={busy}
                 title={`Disconnect ${revoking?.client.name ?? ''}?`}
-                message="The app loses access at once and has to be connected again."
+                message="The app loses access right away."
                 confirmText="Disconnect"
             />
         </Panel>

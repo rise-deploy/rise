@@ -84,7 +84,7 @@ export function rowsFromRequest(access: AccessRequest): GrantRow[] {
 
 /** A one-line summary of an access request, e.g. `web/prod (develop) · api (read)`. */
 export function describeAccess(access: AccessRequest): string {
-    if (access.kind === 'full') return 'Every project you can manage';
+    if (access.kind === 'full') return 'All projects';
     if (access.grants.length === 0) return 'Only projects it creates';
     return access.grants
         .map((grant) => {
@@ -113,10 +113,10 @@ export function requestFromRows(full: boolean, rows: GrantRow[]): AccessRequest 
  */
 export function rowsProblem(full: boolean, rows: GrantRow[], allowEmpty = false): string | null {
     if (full) return null;
-    if (rows.length === 0 && !allowEmpty) return 'Add at least one project or environment, or grant full access.';
+    if (rows.length === 0 && !allowEmpty) return 'Add a project, or choose full access.';
     for (const row of rows) {
-        if (!row.project.trim()) return 'Every row needs a project.';
-        if (row.permissions.length === 0) return `Choose what '${row.project}' may do.`;
+        if (!row.project.trim()) return 'Enter a project name.';
+        if (row.permissions.length === 0) return `Choose what it can do in ${row.project}.`;
     }
     return null;
 }
@@ -175,24 +175,23 @@ export function AccessEditor({
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
             {requested.kind === 'full' && !connector && (
                 <Alert tone="warn" icon="info">
-                    This login asks for <strong>full access</strong>: everything you can do in Rise, admin rights
-                    included. Restrict it below if it only needs some projects or environments.
+                    This asks for <strong>full access</strong>, including admin rights. Pick projects below to limit it.
                 </Alert>
             )}
             <div className="r-choice-grid two">
                 <Choice
                     selected={full}
                     onClick={() => onChange(true, rows)}
-                    title={connector ? 'Every project' : 'Full access'}
-                    text={connector ? 'Every project you can manage, now and later.' : 'Everything you can do in Rise.'}
+                    title={connector ? 'All projects' : 'Full access'}
+                    text={connector ? 'Everything you can access.' : 'Everything you can do.'}
                 />
                 <Choice
                     selected={!full}
                     onClick={() =>
                         onChange(false, rows.length || connector ? rows : [{ project: '', environment: '', permissions: ['view'] }])
                     }
-                    title="Only some projects"
-                    text={connector ? 'The projects and environments you list below.' : 'The projects and environments you list.'}
+                    title="Selected projects"
+                    text="Only the ones you pick."
                 />
             </div>
 
@@ -270,8 +269,7 @@ export function AccessEditor({
                     </div>
                     {deployAndSecrets && (
                         <Alert tone="info" icon="info">
-                            A login that can deploy can also read secrets in practice: a deployment can print its own
-                            environment. "Read secrets" only matters without "Deploy".
+                            Deploy access can read secrets too, so "Read secrets" only matters without Deploy.
                         </Alert>
                     )}
                 </div>

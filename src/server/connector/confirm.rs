@@ -372,9 +372,7 @@ pub(crate) fn cli_login_access(
                         .collect();
                     if !beyond.is_empty() {
                         return Err(format!(
-                            "The login asks for {} on '{}', beyond '{ceiling}', the most this \
-                             connection may sign in a CLI with. A higher limit can be asked for \
-                             with the connector's `request_access` tool",
+                            "It asks for {} on '{}', above this app's CLI limit ('{ceiling}')",
                             beyond.join(", "),
                             grant.target_label()
                         ));
@@ -409,7 +407,7 @@ pub async fn lookup(
                     client_ip: None,
                     requested_at: confirmation.created_at,
                     access: None,
-                    problem: Some("The CLI login is no longer waiting: start it again".into()),
+                    problem: Some("This sign-in expired. Start it again".into()),
                 },
                 Some(device) => {
                     // What it would hold, or what it asks for when it can't be approved.
@@ -600,7 +598,7 @@ async fn widen(
         .map_err(|e| e.message)?;
     let failed = |e: anyhow::Error| {
         tracing::error!("Failed to widen connector grant {id}: {e:?}");
-        "Failed to widen the app's access".to_string()
+        "Couldn't update the app's access".to_string()
     };
     if !grants.is_empty() {
         let added = compile_grant(
@@ -623,7 +621,7 @@ async fn widen(
             .map_err(failed)?;
     }
     state.connector.grants.invalidate(id).await;
-    Ok("The app's access is widened".to_string())
+    Ok("Access updated".to_string())
 }
 
 /// Carry out a confirmed action through the typed API, as the connector.

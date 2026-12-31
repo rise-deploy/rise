@@ -930,7 +930,7 @@ async fn a_connector_signs_in_a_cli_within_its_ceiling(pool: PgPool) {
     assert_eq!(body["result"]["isError"], json!(true), "{body}");
     assert!(
         body.to_string()
-            .contains("The login asks for env-vars on 'demo', beyond 'deploy'"),
+            .contains("It asks for env-vars on 'demo', above this app's CLI limit ('deploy')"),
         "{body}"
     );
 

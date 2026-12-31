@@ -18,18 +18,18 @@ const REAUTH_RETRY = `${REAUTH_FAILED} Then connect the app once more.`;
 
 /** What a connector may do on projects it creates. Never a preset that deploys. */
 const CREATED_PROJECT_PRESETS: { value: Preset; label: string }[] = [
-    { value: 'manage', label: 'Manage — configure, variables, service accounts, stop & roll back' },
+    { value: 'manage', label: 'Manage — settings, variables, service accounts' },
     { value: 'read', label: 'Read — view only' },
 ];
 
 /** What a CLI it signs in may hold at most, from least to most. */
 export const CLI_LOGIN_CEILINGS: { value: string; label: string }[] = [
     { value: 'read', label: 'Read — view only' },
-    { value: 'deploy', label: 'Deploy — deploy, logs, stop & roll back' },
-    { value: 'develop', label: 'Develop — deploy and change variables' },
-    { value: 'manage', label: "Manage — configure, variables, service accounts (can't deploy)" },
-    { value: 'admin', label: 'Admin — everything on a project, deploying included' },
-    { value: 'full', label: 'Full access — everything you can do in Rise' },
+    { value: 'deploy', label: 'Deploy — deploy and view logs' },
+    { value: 'develop', label: 'Develop — deploy and edit variables' },
+    { value: 'manage', label: 'Manage — settings and variables, no deploys' },
+    { value: 'admin', label: 'Admin — everything in a project' },
+    { value: 'full', label: 'Full access — everything you can do' },
 ];
 
 /** A connector never deploys or reads values: drop what it asked for of those. */
@@ -43,17 +43,17 @@ function connectorRows(rows: GrantRow[]): GrantRow[] {
 /** What each `?error=` code from `/oauth/authorize` means. Unknown codes get
  * a generic message: the page never shows text taken from the URL. */
 const AUTHORIZE_ERRORS: Record<string, string> = {
-    missing_client: 'The app did not say which client it is.',
-    client_lookup_failed: 'Rise could not look up this app. Try again.',
-    unknown_client: 'Rise does not know this app. Try connecting it again from the app.',
-    client_document: "Rise could not read this app's metadata document.",
-    client_not_allowed: 'This app is not allowed to connect to Rise.',
-    unregistered_redirect: "The app's redirect address is not registered for it.",
-    missing_redirect: 'The app did not say where to return after you approve.',
+    missing_client: "This app didn't identify itself.",
+    client_lookup_failed: "Couldn't look up this app. Try again.",
+    unknown_client: 'Unknown app. Connect it again from the app.',
+    client_document: "Couldn't verify this app.",
+    client_not_allowed: "This app isn't allowed to connect.",
+    unregistered_redirect: "This app's return address doesn't match.",
+    missing_redirect: "This app didn't say where to return.",
 };
 
 function authorizeErrorMessage(code: string): string {
-    return AUTHORIZE_ERRORS[code] ?? 'The app sent a request Rise could not use.';
+    return AUTHORIZE_ERRORS[code] ?? "This request isn't valid.";
 }
 
 /**
@@ -69,7 +69,7 @@ export function Connect() {
             ? { kind: 'error', message: authorizeErrorMessage(authorizeError) }
             : requestId
               ? { kind: 'loading' }
-              : { kind: 'error', message: 'This page is opened by an app connecting to Rise.' },
+              : { kind: 'error', message: "Open this page from the app you're connecting." },
     );
     const [busy, setBusy] = useState(false);
     const [full, setFull] = useState(false);
@@ -102,7 +102,7 @@ export function Connect() {
         const rowProblem = rowsProblem(full, rows, true);
         if (rowProblem) return rowProblem;
         if (!full && rows.length === 0 && !createProjects) {
-            return 'Grant access to at least one project, or let the app create projects.';
+            return 'Choose a project, or allow creating projects.';
         }
         return null;
     })();
@@ -130,7 +130,7 @@ export function Connect() {
     return (
         <ApprovalPage
             title="Connect an app"
-            sub="An AI agent or app asks to work with Rise on your behalf."
+            sub="An app wants to use your Rise account."
             maxWidth={640}
         >
             {phase.kind === 'loading' && <ApprovalLoading />}
@@ -143,29 +143,26 @@ export function Connect() {
                             <div className="r-approval-app">
                                 <Avatar label={client.name} color={colorFor(client.host)} size={40} />
                                 <div style={{ minWidth: 0 }}>
-                                    <div className="name">{client.name} wants to use Rise as you</div>
+                                    <div className="name">{client.name} wants access to your account</div>
                                     <div className={client.verified ? 'host verified' : 'host'}>
                                         {client.verified && <Icon name="check" size={12} />}
                                         <span className="mono">{client.host}</span>
-                                        {client.verified ? ' · verified publisher' : ' · unverified'}
+                                        {client.verified ? ' · verified' : ' · unverified'}
                                     </div>
                                 </div>
                             </div>
                             {client.verified ? (
                                 <Alert tone="info" icon="lock">
-                                    It can only do what you allow below, and never deploys new code or reads secret values
-                                    itself.
+                                    It can't deploy or see secret values.
                                 </Alert>
                             ) : (
                                 <Alert tone="warn" icon="info">
-                                    Rise can't verify who publishes this app: its name is its own claim. Only continue if
-                                    you just connected it yourself and expect to return to{' '}
-                                    <span className="mono">{client.host}</span>.
+                                    Rise can't verify this app. Only continue if you just connected it yourself.
                                 </Alert>
                             )}
 
                             <div className="r-approval-section">
-                                <h2 className="r-section-label">Existing projects</h2>
+                                <h2 className="r-section-label">Projects</h2>
                                 <AccessEditor
                                     requested={phase.request.requested_access}
                                     full={full}
@@ -185,7 +182,7 @@ export function Connect() {
                                         on={createProjects}
                                         onChange={setCreateProjects}
                                         title="Create projects"
-                                        text="New projects are yours. It gets this access to the ones it creates:"
+                                        text="With this access to the projects it creates"
                                     >
                                         <Select
                                             value={createdPreset}
@@ -196,12 +193,12 @@ export function Connect() {
                                     <Toggle
                                         on={cliLogin}
                                         onChange={setCliLogin}
-                                        title="Sign in the Rise CLI for you"
-                                        text="How it deploys: the CLI builds and pushes your code. Each sign-in asks you here first."
+                                        title="Sign in the Rise CLI"
+                                        text="Needed to deploy. You approve each sign-in."
                                     >
                                         <Select value={cliCeiling} onChange={setCliCeiling} options={CLI_LOGIN_CEILINGS} />
                                         <div className="note">
-                                            The most a CLI it signs in may hold, on the projects it can reach.
+                                            The most a CLI can do.
                                         </div>
                                     </Toggle>
                                 </div>
@@ -217,9 +214,8 @@ export function Connect() {
                                     onDeny={() => decide(phase.request, false)}
                                 />
                                 <div className="note">
-                                    Expires after {phase.request.grant_idle_expiry_days} days unused, and after{' '}
-                                    {phase.request.grant_absolute_expiry_days} days at most. Disconnect it any time from
-                                    your profile.
+                                    Access ends after {phase.request.grant_idle_expiry_days} days without use (
+                                    {phase.request.grant_absolute_expiry_days} at most). Disconnect anytime in your profile.
                                 </div>
                             </div>
                         </div>
@@ -229,7 +225,7 @@ export function Connect() {
 
             {phase.kind === 'redirecting' && (
                 <ApprovalNotice tone="info" icon={phase.approved ? 'check' : 'close'}>
-                    {phase.approved ? 'Connected. Returning to the app…' : 'Denied. Returning to the app…'}
+                    {phase.approved ? 'Connected. Taking you back…' : 'Denied. Taking you back…'}
                 </ApprovalNotice>
             )}
 

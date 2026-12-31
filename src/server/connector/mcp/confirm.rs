@@ -391,8 +391,12 @@ impl RiseMcp {
                 .lookup(None, None, &args.user_code)
                 .await?;
             // Refuse a login the user couldn't confirm before asking them.
-            confirm::cli_login_access(&principal, device.requested_access)
-                .map_err(|problem| ApiError::new(StatusCode::FORBIDDEN, problem))?;
+            confirm::cli_login_access(&principal, device.requested_access).map_err(|problem| {
+                ApiError::new(
+                    StatusCode::FORBIDDEN,
+                    format!("{problem}. Ask for more with `request_access`"),
+                )
+            })?;
             Ok(Action::CliLogin {
                 user_code: device.user_code,
             })
