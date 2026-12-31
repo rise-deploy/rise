@@ -73,7 +73,8 @@ These are the non-obvious rules you MUST follow. Violating them causes silent fa
 If your tools include Rise's MCP connector (tools such as `whoami`, `create_project`, `generate_secret`), use it for everything except building and deploying: projects, environments, env vars, secrets, service accounts, domains, deployment status, logs, stop and rollback. It works within what the user approved when they connected it; a refusal saying the connection's access doesn't cover something means ask the user, not retry. Deletes, secret entry, service-account changes and CLI logins wait for the user to confirm on a Rise page: pass on the link if the tool returns one, then check `get_confirmation_status`.
 
 - Set random secrets with `generate_secret` and ask for user-held secrets with `request_secret`, so you never see their values. Don't put secrets in `set_env_var`.
-- `delete_project`, `delete_environment`, `request_secret` and `approve_cli_login` return a link. Give it to the user verbatim, then poll `get_confirmation_status`.
+- `delete_project`, `delete_environment`, `request_secret`, `request_access` and `approve_cli_login` return a link. Give it to the user verbatim, then poll `get_confirmation_status`.
+- If a tool is refused for lack of access, or the CLI sign-in limit can't deploy, ask with `request_access` and say why, rather than retrying or asking the user to reconnect.
 - To deploy, run `rise login --device` (with `--scope` as below) and pass its code to `approve_cli_login` instead of asking the user to approve on `/device`. If the tool says the connection may not sign in CLIs, fall back to the device flow below.
 
 ### 0a. Otherwise get access with `rise login --device`; the user approves it

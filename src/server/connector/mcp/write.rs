@@ -15,7 +15,7 @@ use rise_backend_auth::session_scope::{AccessRequest, Grant, Preset};
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::schemars::{self, JsonSchema};
 use rmcp::{tool, tool_router};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -46,6 +46,19 @@ pub struct UpdateProjectArgs {
     pub source_url: Option<String>,
 }
 
+/// The colors Rise shows environments in.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum EnvironmentColor {
+    Green,
+    Blue,
+    Yellow,
+    Red,
+    Purple,
+    Orange,
+    Gray,
+}
+
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct EnvironmentArgs {
     /// Project name.
@@ -55,9 +68,9 @@ pub struct EnvironmentArgs {
     /// Whether this is a production environment.
     #[serde(default)]
     pub is_production: Option<bool>,
-    /// Display color: `green`, `blue`, `yellow`, `red`, `purple`, `orange` or `gray`.
+    /// Display color.
     #[serde(default)]
-    pub color: Option<String>,
+    pub color: Option<EnvironmentColor>,
     /// The deployment group whose deployments serve the environment's primary URL.
     #[serde(default)]
     pub primary_deployment_group: Option<String>,
@@ -207,7 +220,7 @@ impl RiseMcp {
         let body = compact(&[
             ("name", Some(json!(args.environment))),
             ("is_production", args.is_production.map(Value::from)),
-            ("color", args.color.map(Value::from)),
+            ("color", args.color.map(|color| json!(color))),
             (
                 "primary_deployment_group",
                 args.primary_deployment_group.map(Value::from),
@@ -242,7 +255,7 @@ impl RiseMcp {
         let environment = segment("environment", &args.environment)?;
         let body = compact(&[
             ("is_production", args.is_production.map(Value::from)),
-            ("color", args.color.map(Value::from)),
+            ("color", args.color.map(|color| json!(color))),
             (
                 "primary_deployment_group",
                 args.primary_deployment_group.map(Value::from),

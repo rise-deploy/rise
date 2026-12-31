@@ -15,6 +15,7 @@ use crate::server::connector::auth::ConnectorPrincipal;
 use crate::server::connector::confirm::{self, Action};
 use crate::server::connector::dispatch::{project_path, segment, ApiError};
 use axum::http::StatusCode;
+use rise_backend_auth::session_scope::Grant;
 use rmcp::handler::server::tool::{InputResponses, IntoCallToolResult, RequestState};
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{
@@ -81,6 +82,66 @@ pub struct DeleteEnvironmentArgs {
     pub project: String,
     /// Environment name.
     pub environment: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct RequestAccessArgs {
+    /// Projects or environments to reach, and what to do there.
+    #[serde(default)]
+    pub grants: Vec<AccessGrantArgs>,
+    /// The most a CLI you sign in may hold: `read`, `deploy`, `develop`,
+    /// `manage`, `admin` or `full`. Deploying needs `deploy`, `develop`,
+    /// `admin` or `full`; `manage` can't deploy.
+    #[serde(default)]
+    pub cli_login: Option<String>,
+    /// Why you need it, in a sentence the user reads before deciding.
+    pub reason: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct AccessGrantArgs {
+    /// Project name.
+    pub project: String,
+    /// Only this environment; the whole project when absent.
+    #[serde(default)]
+    pub environment: Option<String>,
+    /// A preset: `read`, or `manage` for a whole project.
+    #[serde(default)]
+    pub preset: Option<String>,
+    /// Individual permissions: `view`, `logs`, `operate` (stop and roll
+    /// back), `env-vars`, and for a whole project `configure`,
+    /// `service-accounts`, `project-admin`.
+    #[serde(default)]
+    pub permissions: Vec<String>,
+}
+
+/// Longest `reason` shown to the user, in characters.
+const MAX_REASON_CHARS: usize = 300;
+
+/// The `request_access` action `args` describe.
+fn parse_access_request(args: &RequestAccessArgs) -> Result<Action, ApiError> {
+    let grants = args
+        .grants
+        .iter()
+        .map(|grant| {
+            serde_json::from_value::<Grant>(json!({
+                "project": grant.project,
+                "environment": grant.environment,
+                "preset": grant.preset,
+                "permissions": grant.permissions,
+            }))
+            .map_err(|e| ApiError::invalid(format!("Invalid grant on '{}': {e}", grant.project)))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let reason = args.reason.trim();
+    if reason.is_empty() {
+        return Err(ApiError::invalid("Say why you need the access"));
+    }
+    Ok(Action::RequestAccess {
+        grants,
+        cli_login: args.cli_login.clone(),
+        reason: reason.chars().take(MAX_REASON_CHARS).collect(),
+    })
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -248,6 +309,46 @@ impl RiseMcp {
         }
         .await;
         self.ask(&principal, &ctx, checked.map(|_| action)).await
+    }
+
+    #[tool(
+        description = "Ask the user for access this connection lacks: more projects or \
+                       environments, more permissions on them, or a higher limit for CLIs it \
+                       signs in (to deploy). Use it when a tool is refused for lack of access. \
+                       The user sees your reason and decides in the browser; if it answers \
+                       `pending`, give them its link and poll `get_confirmation_status`. A \
+                       connector never gets `deploy` or `secrets`: to deploy, ask for a CLI \
+                       sign-in limit that deploys.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn request_access(
+        &self,
+        principal: ConnectorPrincipal,
+        ctx: RequestContext<RoleServer>,
+        state: RequestState,
+        responses: InputResponses,
+        Parameters(args): Parameters<RequestAccessArgs>,
+    ) -> Result<CallToolResponse, ErrorData> {
+        let parsed = parse_access_request(&args);
+        if let Some(retry) = retry_of(state, responses) {
+            return match parsed {
+                Ok(action) => self.resume(&principal, action, retry).await,
+                Err(error) => complete(Err(error)),
+            };
+        }
+        let action = match parsed {
+            Ok(action) => self
+                .check_access_request(&principal, &action)
+                .await
+                .map(|()| action),
+            Err(error) => Err(error),
+        };
+        self.ask(&principal, &ctx, action).await
     }
 
     #[tool(
@@ -437,6 +538,27 @@ impl RiseMcp {
 
     /// Finish a confirming call the client retried after a URL elicitation:
     /// record a refusal, or wait briefly for the user's decision on the page.
+    async fn check_access_request(
+        &self,
+        principal: &ConnectorPrincipal,
+        action: &Action,
+    ) -> Result<(), ApiError> {
+        if let Action::RequestAccess {
+            grants, cli_login, ..
+        } = action
+        {
+            confirm::check_access_request(
+                &self.state,
+                &principal.0.user,
+                principal,
+                grants,
+                cli_login.as_deref(),
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
     async fn resume(
         &self,
         principal: &ConnectorPrincipal,

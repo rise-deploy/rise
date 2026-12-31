@@ -11,6 +11,7 @@ import {
 } from '../lib/connector-api';
 import { ApprovalButtons, ApprovalLoading, ApprovalNotice, ApprovalPage } from './approval-page';
 import { describeAccess } from './device-access-editor';
+import { CLI_LOGIN_CEILINGS } from './connect';
 
 type Phase =
     | { kind: 'loading' }
@@ -28,7 +29,18 @@ function title(action: ConnectorAction): string {
         case 'cli_login': return 'Sign in a Rise CLI?';
         case 'create_service_account': return `Let a CI system deploy ${action.project}?`;
         case 'update_service_account': return `Change service account ${action.service_account}?`;
+        case 'request_access': return 'Give this app more access?';
     }
+}
+
+/** A CLI sign-in limit as the consent page describes it, e.g. `Develop — deploy and change variables`. */
+function cliLimitLabel(limit: string): string {
+    return CLI_LOGIN_CEILINGS.find((c) => c.value === limit)?.label ?? limit;
+}
+
+/** Just its name, e.g. `Develop`. */
+function cliLimitName(limit: string): string {
+    return cliLimitLabel(limit).split(' — ')[0];
 }
 
 /** Confirm or deny an action a connected app asked for (ADR-0007 §7–§9). */
@@ -173,6 +185,43 @@ export function ConfirmConnectorAction({ confirmationId }: { confirmationId: str
                                                 just started. The CLI can deploy with the access above.
                                             </Alert>
                                         )}
+                                    </>
+                                )}
+                                {action.kind === 'request_access' && (
+                                    <>
+                                        <div className="r-quote">
+                                            <div className="label">Its reason, in its own words</div>
+                                            {action.reason}
+                                        </div>
+                                        <KV>
+                                            {action.grants && action.grants.length > 0 && (
+                                                <KVRow k="Projects">
+                                                    {describeAccess({ kind: 'restricted', grants: action.grants })}
+                                                </KVRow>
+                                            )}
+                                            {action.cli_login && (
+                                                <KVRow k="CLI sign-ins">
+                                                    Up to {cliLimitLabel(action.cli_login)}
+                                                    {confirmation.current_access && (
+                                                        <span style={{ color: 'var(--text-soft)' }}>
+                                                            {' '}· now{' '}
+                                                            {confirmation.current_access.cli_login
+                                                                ? cliLimitName(confirmation.current_access.cli_login)
+                                                                : 'none'}
+                                                        </span>
+                                                    )}
+                                                </KVRow>
+                                            )}
+                                            {confirmation.current_access && (
+                                                <KVRow k="It has now">
+                                                    {describeAccess(confirmation.current_access.access)}
+                                                </KVRow>
+                                            )}
+                                        </KV>
+                                        <Alert tone="warn" icon="info">
+                                            Only confirm if you asked it for something that needs this. It never gets to
+                                            deploy or read secret values itself, but a CLI it signs in can deploy.
+                                        </Alert>
                                     </>
                                 )}
                                 {(action.kind === 'create_service_account' || action.kind === 'update_service_account') && (

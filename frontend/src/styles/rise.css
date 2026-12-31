@@ -2753,6 +2753,8 @@ h2.r-section-label, .r-vars-scope-head h2.title, .r-env-card-head h2.name { marg
 .r-approval-foot { display: flex; flex-direction: column; gap: 10px; border-top: 1px solid var(--border-faint); padding-top: 16px; }
 .r-approval-foot .note { font-size: 12px; color: var(--text-soft); }
 .r-approval-foot .r-btn:disabled { opacity: 0.45; }
+.r-quote { border-left: 3px solid var(--border); padding: 4px 0 4px 12px; font-size: 13.5px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.r-quote .label { font-size: 12px; color: var(--text-soft); margin-bottom: 4px; white-space: normal; }
 .r-code-box { border: 1px dashed var(--border); border-radius: 8px; padding: 14px 12px 16px; text-align: center; background: var(--surface-2); }
 .r-code-box .label { font-size: 12px; color: var(--text-soft); margin-bottom: 6px; }
 .r-code-box .code { font-size: 26px; font-weight: 600; letter-spacing: 0.14em; }

@@ -2,7 +2,7 @@
 // (ADR-0007). Requests go through the shared `api.request`, which carries
 // the session cookie and turns error responses into `ApiError`s.
 import { api } from './api';
-import type { AccessRequest, Preset } from '../features/device-access-editor';
+import type { AccessRequest, Grant, Preset } from '../features/device-access-editor';
 
 /** A client as Rise identifies it. */
 export interface ConnectorClient {
@@ -87,6 +87,7 @@ export type ConnectorAction =
           claims: Record<string, string>;
           allowed_environments?: string[];
       }
+    | { kind: 'request_access'; grants?: Grant[]; cli_login?: string; reason: string }
     | {
           kind: 'update_service_account';
           project: string;
@@ -112,6 +113,8 @@ export interface ConnectorConfirmation {
         access?: AccessRequest;
         problem?: string;
     };
+    /** What the app holds now, for `request_access`. */
+    current_access?: { access: AccessRequest; cli_login: string | null };
 }
 
 export interface ConfirmationResult {

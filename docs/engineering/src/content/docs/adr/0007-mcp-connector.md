@@ -216,6 +216,19 @@ only by projects that this grant itself created, and the user consented to
 that at approval time. The ceiling is read from the row on each request, not
 from the token, which is why growth is possible (§6).
 
+#### 4.3 Asking for more
+
+Consent is made up front, before the user knows what the agent will need.
+When a tool is refused for lack of access, the agent asks for the rest with
+`request_access`: grants on projects or environments, a higher `cli_login`
+limit, and a reason. It is a §7-style confirmation. The page shows the
+reason as the agent's own claim, next to what the grant holds now. On
+confirm, Rise checks the request again against the user's live access,
+appends the grants to the ceiling (as §4.1 does) and sets `cli_login`. A
+request for `deploy` or `secrets` is refused before the user is asked, as at
+consent. Narrowing a grant stays a matter of revoking it and connecting
+again.
+
 #### 4.2 The `operate` permission
 
 Stopping a deployment and rolling back to an earlier one need no build. They
@@ -465,6 +478,7 @@ Every group's reads need `view`; the table lists what changes need.
 | Service accounts | `create_service_account` | `service-accounts`; creating and changing one is confirmed |
 | Deployments | `get_deployment_logs`, `rollback_deployment` | `logs` to read logs; `operate` to stop and roll back (§4.2) |
 | CLI hand-off | `approve_cli_login`, `get_confirmation_status` | The grant's `cli_login` (§7) |
+| More access | `request_access` | Confirmed; never `deploy` or `secrets` (§4.3) |
 
 Tools take names, not UUIDs, as the CLI does. `create_project` returns the
 `rise.toml` that `rise project create` would write, so the agent can put it in

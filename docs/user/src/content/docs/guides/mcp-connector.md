@@ -47,7 +47,10 @@ claim) and lets you decide:
   and the most that CLI may hold. This is how an agent deploys, so pick a limit
   that deploys (`develop`, the default, `deploy`, `admin` or full access):
   `manage` and `read` don't. A sign-in asking for more than the limit is
-  refused; reconnect the app to raise it.
+  refused.
+
+You don't have to get this right up front: when the agent needs more, it asks
+with `request_access`, saying why, and you confirm or deny on a Rise page.
 
 A connector never deploys and never reads secret values, whatever you choose.
 Approving needs a recent sign-in; Rise asks you to sign in again if yours is
@@ -66,6 +69,7 @@ older than a few minutes.
 | Domains | `list_domains`, `add_domain`, `remove_domain` |
 | Deployments | `list_deployments`, `get_deployment`, `get_deployment_logs`, `stop_deployment`, `stop_deployment_group`, `rollback_deployment` |
 | CLI | `approve_cli_login`¹, `get_confirmation_status` |
+| More access | `request_access`¹ (projects, permissions, CLI sign-in limit; never deploy or secret values) |
 
 ¹ Waits for you to confirm in the browser (below).
 
@@ -88,7 +92,7 @@ the value, so it has seen it.
 
 Deleting a project or environment, entering a secret, creating or changing a
 service account (whoever it trusts can deploy code that reads the project's
-secrets), and signing in a CLI need your confirmation on a Rise page, `https://<rise>/connect/confirm/…`.
+secrets), signing in a CLI, and giving the agent more access need your confirmation on a Rise page, `https://<rise>/connect/confirm/…`.
 Clients that support it (URL-mode elicitation) offer to open the page for you
 and get the outcome when you're done; with others, the agent gives you the link
 and checks back with `get_confirmation_status`. Open it while signed in to

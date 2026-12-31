@@ -219,7 +219,7 @@ impl SessionScope {
                 "A connector does this only once the user confirms it in the browser; use the \
                  connector's tool for it."
             } else {
-                "Disconnect and reconnect it in Rise to grant more access."
+                "Ask the user for it with the connector's `request_access` tool."
             };
             return ServerError::forbidden(format!(
                 "This connector's access does not cover {} on '{target}'. {remedy}",

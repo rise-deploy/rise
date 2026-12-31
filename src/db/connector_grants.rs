@@ -159,6 +159,18 @@ pub async fn extend_details(pool: &PgPool, id: Uuid, added: &serde_json::Value) 
     Ok(())
 }
 
+/// Set the most a CLI login the grant approves may hold; `None` allows none.
+pub async fn set_cli_login(pool: &PgPool, id: Uuid, cli_login: Option<&str>) -> Result<()> {
+    sqlx::query!(
+        "UPDATE connector_grants SET cli_login = $2 WHERE id = $1",
+        id,
+        cli_login,
+    )
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
 /// The grant a refresh token belongs to, rotated or not.
 pub async fn find_by_refresh_token(pool: &PgPool, token_hash: &[u8]) -> Result<Option<Uuid>> {
     let grant_id = sqlx::query_scalar!(

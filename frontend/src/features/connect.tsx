@@ -23,7 +23,7 @@ const CREATED_PROJECT_PRESETS: { value: Preset; label: string }[] = [
 ];
 
 /** What a CLI it signs in may hold at most, from least to most. */
-const CLI_LOGIN_CEILINGS: { value: string; label: string }[] = [
+export const CLI_LOGIN_CEILINGS: { value: string; label: string }[] = [
     { value: 'read', label: 'Read — view only' },
     { value: 'deploy', label: 'Deploy — deploy, logs, stop & roll back' },
     { value: 'develop', label: 'Develop — deploy and change variables' },

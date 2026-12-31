@@ -41,8 +41,8 @@ fn instructions(public_url: &str) -> String {
          `mise use -g github:rise-deploy/rise@v{version}`), then sign it in with \
          `rise login --device --url {public_url}` and \
          `approve_cli_login`. Refer to everything by name. A refusal saying the \
-         connector's access does not cover something means the user did not grant it; \
-         tell them, rather than retrying."
+         connector's access does not cover something means the user did not grant it: \
+         ask them for it with `request_access`, saying why, rather than retrying."
     )
 }
 
@@ -169,6 +169,7 @@ impl RiseMcp {
                 || grant.authorization_details.is_none(),
             "created_projects_preset": grant.create_projects,
             "may_approve_cli_logins": grant.cli_login.is_some(),
+            "cli_login_limit": grant.cli_login,
             "connection_expires_at": expires_at(grant, &self.state.mcp_settings),
         })))
     }
