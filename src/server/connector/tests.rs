@@ -1267,3 +1267,159 @@ async fn service_accounts_change_only_once_the_user_confirms(pool: PgPool) {
     assert!(!outcome.contains("does not cover"), "{body}");
     assert!(!outcome.contains("confirms it in the browser"), "{body}");
 }
+
+#[sqlx::test]
+async fn an_unattended_connector_signs_in_a_cli_and_deletes_alone(pool: PgPool) {
+    let (harness, fixture) = harness(pool).await;
+    let tokens = connect(
+        &harness,
+        json!({
+            "access": {"kind": "restricted", "grants": [{"project": "demo", "preset": "manage"}]},
+            "cli_login": "deploy",
+            "unattended": ["cli-login", "delete"],
+        }),
+    )
+    .await;
+    let token = tokens["access_token"].as_str().unwrap();
+    let flow = crate::server::auth::device::DeviceFlow::new(&fixture.state);
+
+    // The limit still applies.
+    let scoped: rise_backend_auth::session_scope::AccessRequest = serde_json::from_value(
+        json!({"kind": "restricted", "grants": [{"project": "demo", "preset": "develop"}]}),
+    )
+    .unwrap();
+    let too_much = flow.start(None, None, Some(&scoped)).await.unwrap();
+    let (_, body) = harness
+        .call_tool(
+            token,
+            "approve_cli_login",
+            json!({"user_code": too_much.user_code}),
+        )
+        .await;
+    assert_eq!(body["result"]["isError"], json!(true), "{body}");
+    assert!(flow.exchange(&too_much.device_code).await.token.is_none());
+
+    let started = flow.start(Some("laptop"), None, None).await.unwrap();
+    let (_, body) = harness
+        .call_tool(
+            token,
+            "approve_cli_login",
+            json!({"user_code": started.user_code}),
+        )
+        .await;
+    assert_eq!(
+        body["result"]["structuredContent"]["status"],
+        json!("confirmed"),
+        "{body}"
+    );
+    let cli_token = flow.exchange(&started.device_code).await.token.unwrap();
+    let mut cli = HeaderMap::new();
+    cli.insert(
+        header::AUTHORIZATION,
+        format!("Bearer {cli_token}").parse().unwrap(),
+    );
+    let (status, _, _) = harness.get("/api/v1/projects/demo", &cli).await;
+    assert_eq!(status, StatusCode::OK);
+    // `deploy`, not more.
+    let (status, _, _) = harness
+        .send(
+            Request::builder()
+                .method("DELETE")
+                .uri("/api/v1/projects/demo")
+                .header(header::AUTHORIZATION, format!("Bearer {cli_token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // What can't run unattended still asks.
+    let (_, body) = harness
+        .call_tool(
+            token,
+            "request_secret",
+            json!({"project": "demo", "key": "STRIPE_KEY"}),
+        )
+        .await;
+    pending_confirmation(&body);
+
+    let (_, body) = harness
+        .call_tool(token, "delete_project", json!({"project": "demo"}))
+        .await;
+    assert_eq!(
+        body["result"]["structuredContent"]["status"],
+        json!("confirmed"),
+        "{body}"
+    );
+}
+
+#[sqlx::test]
+async fn running_unattended_is_asked_for_and_never_covers_full_access(pool: PgPool) {
+    let (harness, fixture) = harness(pool).await;
+    let tokens = connect(
+        &harness,
+        json!({"access": {"kind": "restricted", "grants": [{"project": "demo", "preset": "manage"}]}}),
+    )
+    .await;
+    let token = tokens["access_token"].as_str().unwrap();
+    for limit in [json!(null), json!("full")] {
+        let (_, body) = harness
+            .call_tool(
+                token,
+                "request_access",
+                json!({"cli_login": limit, "unattended": ["cli-login"], "reason": "to deploy"}),
+            )
+            .await;
+        assert_eq!(body["result"]["isError"], json!(true), "{body}");
+    }
+
+    for ask in [
+        json!({"cli_login": "deploy", "unattended": ["cli-login"], "reason": "to deploy"}),
+        json!({"cli_login": "full", "reason": "to deploy"}),
+    ] {
+        let started = crate::server::auth::device::DeviceFlow::new(&fixture.state)
+            .start(None, None, None)
+            .await
+            .unwrap();
+        let raised_to_full = ask["cli_login"] == json!("full");
+        let (_, body) = harness.call_tool(token, "request_access", ask).await;
+        // Widening itself always waits for the user.
+        let (id, _) = pending_confirmation(&body);
+        let (status, _, confirmed) = harness
+            .post_json(
+                &format!("/api/v1/connector/confirmations/{id}/confirm"),
+                &harness.session,
+                json!({}),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{confirmed}");
+        if raised_to_full {
+            let action = super::confirm::Action::CliLogin {
+                user_code: started.user_code,
+            };
+            let id = sqlx::query_scalar("SELECT id FROM connector_grants")
+                .fetch_one(&fixture.state.db_pool)
+                .await
+                .unwrap();
+            let grant = crate::db::connector_grants::find(&fixture.state.db_pool, id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(grant.unattended, ["cli-login"]);
+            assert!(!super::confirm::runs_unattended(&grant, &action));
+        } else {
+            let (_, body) = harness
+                .call_tool(
+                    token,
+                    "approve_cli_login",
+                    json!({"user_code": started.user_code}),
+                )
+                .await;
+            assert_eq!(
+                body["result"]["structuredContent"]["status"],
+                json!("confirmed"),
+                "{body}"
+            );
+        }
+    }
+}

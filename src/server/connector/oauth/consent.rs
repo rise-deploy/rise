@@ -12,6 +12,7 @@ use crate::db::connector_grants::ConnectorGrant;
 use crate::server::auth::context::{AuthContext, SessionDetails};
 use crate::server::auth::device::approving_session;
 use crate::server::auth::session_scope::compile_grant;
+use crate::server::connector::confirm::{check_unattended, Unattended};
 use crate::server::error::{ServerError, ServerErrorExt};
 use crate::server::state::AppState;
 use axum::extract::{Path, State};
@@ -35,6 +36,8 @@ pub(crate) struct ApprovedGrant {
     pub authorization_details: Option<Vec<serde_json::Value>>,
     pub create_projects: Option<String>,
     pub cli_login: Option<CliLoginCeiling>,
+    #[serde(default)]
+    pub unattended: Vec<Unattended>,
 }
 
 /// The most a CLI login a connector approves may hold: everything, or a preset
@@ -134,6 +137,9 @@ pub struct ConsentDecision {
     /// preset on the grant's projects; absent, it may not approve CLI logins.
     #[serde(default)]
     pub cli_login: Option<CliLoginCeiling>,
+    /// What the connector may do without a confirmation each time.
+    #[serde(default)]
+    pub unattended: Vec<Unattended>,
 }
 
 #[derive(Debug, Serialize)]
@@ -222,7 +228,7 @@ fn validate_decision(decision: &ConsentDecision) -> Result<(), ServerError> {
             return Err(cant_deploy());
         }
     }
-    Ok(())
+    check_unattended(&decision.unattended, decision.cli_login)
 }
 
 /// `POST /api/v1/connector/requests/{id}/approve`
@@ -257,6 +263,7 @@ pub async fn approve(
         authorization_details,
         create_projects: decision.create_projects.map(|p| p.name().to_string()),
         cli_login: decision.cli_login,
+        unattended: decision.unattended,
     })
     .internal_err("Failed to record the approval")?;
 

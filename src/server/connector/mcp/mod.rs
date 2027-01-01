@@ -170,6 +170,7 @@ impl RiseMcp {
             "created_projects_preset": grant.create_projects,
             "may_approve_cli_logins": grant.cli_login.is_some(),
             "cli_login_limit": grant.cli_login,
+            "unattended": grant.unattended,
             "connection_expires_at": expires_at(grant, &self.state.mcp_settings),
         })))
     }

@@ -6,6 +6,7 @@ import {
     confirmAction,
     ConnectorAction,
     ConnectorConfirmation,
+    Unattended,
     denyAction,
     getConfirmation,
 } from '../lib/connector-api';
@@ -41,6 +42,16 @@ function cliLimitLabel(limit: string): string {
 /** Just its name, e.g. `Develop`. */
 function cliLimitName(limit: string): string {
     return cliLimitLabel(limit).split(' — ')[0];
+}
+
+const UNATTENDED_LABELS: Record<Unattended, string> = {
+    'cli-login': 'CLI sign-ins',
+    delete: 'deletes',
+};
+
+/** What an app may do without asking, e.g. `CLI sign-ins, deletes`. */
+export function describeUnattended(unattended: Unattended[]): string {
+    return unattended.map((u) => UNATTENDED_LABELS[u] ?? u).join(', ');
 }
 
 /** Confirm or deny an action a connected app asked for (ADR-0007 §7–§9). */
@@ -211,6 +222,9 @@ export function ConfirmConnectorAction({ confirmationId }: { confirmationId: str
                                                     )}
                                                 </KVRow>
                                             )}
+                                            {action.unattended && action.unattended.length > 0 && (
+                                                <KVRow k="Without asking">{describeUnattended(action.unattended)}</KVRow>
+                                            )}
                                             {confirmation.current_access && (
                                                 <KVRow k="Has now">
                                                     {describeAccess(confirmation.current_access.access)}
@@ -219,6 +233,10 @@ export function ConfirmConnectorAction({ confirmationId }: { confirmationId: str
                                         </KV>
                                         <Alert tone="warn" icon="info">
                                             Only confirm if you asked it to do something that needs this.
+                                            {action.unattended?.includes('cli-login') &&
+                                                ' It can deploy on its own, but a malicious prompt could sign in someone else.'}
+                                            {action.unattended?.includes('delete') &&
+                                                " Deletes can't be undone."}
                                         </Alert>
                                     </>
                                 )}

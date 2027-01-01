@@ -23,6 +23,7 @@ use crate::db::User;
 use crate::server::auth::context::{AuthContext, SessionDetails};
 use crate::server::auth::session_scope::compile_grant;
 use crate::server::auth::user_identity::{SessionRejection, UserLogins, UserPrincipal};
+use crate::server::connector::auth::LiveGrant;
 use crate::server::error::{ServerError, ServerErrorExt};
 use crate::server::state::AppState;
 use axum::{
@@ -479,20 +480,63 @@ impl<'a> DeviceFlow<'a> {
         authorization_details: Option<Vec<serde_json::Value>>,
         grant: Option<Uuid>,
     ) -> Result<(), ServerError> {
-        let user_code = parse_user_code(user_code)?;
         let (Some(principal), Some(details)) = (principal, approving_session(details)) else {
             // 401, like a missing session: either way the answer is to sign in.
             return Err(ServerError::unauthorized(
                 "Sign in again to approve this device login",
             ));
         };
+        self.record_approval(
+            user,
+            principal,
+            details.identity_uid,
+            details.name.clone(),
+            user_code,
+            authorization_details,
+            grant,
+        )
+        .await
+    }
 
+    /// Approve a login for a connector grant the user allowed to do so on its
+    /// own (ADR-0007 §7.1). The caller has checked that permission; there is no
+    /// browser session, so the grant's own identity stands for the user.
+    pub async fn approve_unattended(
+        &self,
+        live: &LiveGrant,
+        user_code: &str,
+        authorization_details: Option<Vec<serde_json::Value>>,
+    ) -> Result<(), ServerError> {
+        self.record_approval(
+            &live.user,
+            &live.principal,
+            live.grant.identity_uid,
+            None,
+            user_code,
+            authorization_details,
+            Some(live.grant.id),
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn record_approval(
+        &self,
+        user: &User,
+        principal: &UserPrincipal,
+        identity_uid: Uuid,
+        name: Option<String>,
+        user_code: &str,
+        authorization_details: Option<Vec<serde_json::Value>>,
+        grant: Option<Uuid>,
+    ) -> Result<(), ServerError> {
+        let user_code = parse_user_code(user_code)?;
         let session = serde_json::to_value(ApprovedSession {
             subject: principal.subject().to_string(),
             rise_uid: principal.uid,
-            identity_uid: details.identity_uid,
+            identity_uid,
             email: user.email.clone(),
-            name: details.name.clone(),
+            name,
             authorization_details,
             rise_grant: grant,
         })

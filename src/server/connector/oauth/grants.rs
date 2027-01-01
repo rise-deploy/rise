@@ -55,6 +55,8 @@ pub struct GrantView {
     pub access: AccessRequest,
     pub create_projects: Option<String>,
     pub cli_login: Option<String>,
+    /// What it may do without a confirmation each time.
+    pub unattended: Vec<String>,
     pub created_at: DateTime<Utc>,
     pub last_used_at: DateTime<Utc>,
     pub expires_at: DateTime<Utc>,
@@ -80,6 +82,7 @@ pub async fn list(
                 client: ClientView::from(&grant),
                 create_projects: grant.create_projects,
                 cli_login: grant.cli_login,
+                unattended: grant.unattended,
                 created_at: grant.created_at,
                 last_used_at: grant.last_used_at,
             })

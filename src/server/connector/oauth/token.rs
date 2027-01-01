@@ -13,6 +13,7 @@ use crate::db::connector_authorizations;
 use crate::db::connector_grants::{self, ConnectorGrant, NewConnectorGrant, RefreshOutcome};
 use crate::server::auth::user_identity::SessionRejection;
 use crate::server::client_ip::ClientIp;
+use crate::server::connector::confirm::unattended_names;
 use crate::server::connector::resource_url;
 use crate::server::state::AppState;
 use axum::extract::rejection::FormRejection;
@@ -133,6 +134,7 @@ async fn redeem_code(state: &AppState, request: &TokenRequest) -> Result<Respons
     .await?;
 
     let cli_login = approved.cli_login.map(String::from);
+    let unattended = unattended_names(&approved.unattended);
     let details = approved.authorization_details.map(serde_json::Value::from);
     let refresh_token = random_secret();
     let absolute_expires_at = Utc::now()
@@ -151,6 +153,7 @@ async fn redeem_code(state: &AppState, request: &TokenRequest) -> Result<Respons
             authorization_details: details.as_ref(),
             create_projects: approved.create_projects.as_deref(),
             cli_login: cli_login.as_deref(),
+            unattended: &unattended,
             absolute_expires_at,
         },
         &hash_secret(&refresh_token),

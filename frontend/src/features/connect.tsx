@@ -78,6 +78,10 @@ export function Connect() {
     const [createdPreset, setCreatedPreset] = useState<Preset>('manage');
     const [cliLogin, setCliLogin] = useState(false);
     const [cliCeiling, setCliCeiling] = useState('develop');
+    const [cliAlone, setCliAlone] = useState(false);
+    const [deleteAlone, setDeleteAlone] = useState(false);
+    // Full-access sign-ins always ask.
+    const cliUnattended = cliLogin && cliAlone && cliCeiling !== 'full';
 
     const lookup = useCallback(async (id: string) => {
         try {
@@ -115,6 +119,10 @@ export function Connect() {
                       access: requestFromRows(full, rows),
                       ...(createProjects ? { create_projects: createdPreset } : {}),
                       ...(cliLogin ? { cli_login: cliCeiling } : {}),
+                      unattended: [
+                          ...(cliUnattended ? (['cli-login'] as const) : []),
+                          ...(deleteAlone ? (['delete'] as const) : []),
+                      ],
                   })
                 : await denyConnection(request.id);
             setPhase({ kind: 'redirecting', approved: approve });
@@ -153,7 +161,9 @@ export function Connect() {
                             </div>
                             {client.verified ? (
                                 <Alert tone="info" icon="lock">
-                                    It can't deploy or see secret values.
+                                    {cliLogin
+                                        ? "It can only deploy through the CLI sign-ins you allow."
+                                        : "It can't deploy or see secret values."}
                                 </Alert>
                             ) : (
                                 <Alert tone="warn" icon="info">
@@ -194,13 +204,38 @@ export function Connect() {
                                         on={cliLogin}
                                         onChange={setCliLogin}
                                         title="Sign in the Rise CLI"
-                                        text="Needed to deploy. You approve each sign-in."
+                                        text="Needed to deploy"
                                     >
                                         <Select value={cliCeiling} onChange={setCliCeiling} options={CLI_LOGIN_CEILINGS} />
                                         <div className="note">
                                             The most a CLI can do.
                                         </div>
+                                        {cliCeiling === 'full' ? (
+                                            <div className="note">You approve each sign-in.</div>
+                                        ) : (
+                                            <label className="r-check">
+                                                <input
+                                                    type="checkbox"
+                                                    checked={cliAlone}
+                                                    onChange={(e) => setCliAlone(e.target.checked)}
+                                                />
+                                                <span>
+                                                    Don't ask me each time
+                                                    <span className="hint">
+                                                        {cliAlone
+                                                            ? 'A malicious prompt could sign in someone else.'
+                                                            : 'You approve each sign-in.'}
+                                                    </span>
+                                                </span>
+                                            </label>
+                                        )}
                                     </Toggle>
+                                    <Toggle
+                                        on={deleteAlone}
+                                        onChange={setDeleteAlone}
+                                        title="Delete without asking"
+                                        text="Projects and environments it manages. Can't be undone."
+                                    />
                                 </div>
                             </div>
 

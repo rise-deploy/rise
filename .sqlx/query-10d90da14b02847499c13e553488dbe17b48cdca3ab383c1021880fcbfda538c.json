@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        UPDATE connector_grants\n        SET unattended = ARRAY(SELECT DISTINCT unnest(unattended || $2::TEXT[]) ORDER BY 1)\n        WHERE id = $1\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "TextArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "10d90da14b02847499c13e553488dbe17b48cdca3ab383c1021880fcbfda538c"
+}

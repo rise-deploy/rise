@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT id, user_id, subject, rise_uid, identity_uid, client_id, client_name,\n               client_verified, client_host, authorization_details, create_projects, cli_login, created_at,\n               last_used_at, absolute_expires_at\n        FROM connector_grants WHERE id = $1\n        ",
+  "query": "\n        SELECT id, user_id, subject, rise_uid, identity_uid, client_id, client_name,\n               client_verified, client_host, authorization_details, create_projects, cli_login,\n               unattended, created_at, last_used_at, absolute_expires_at\n        FROM connector_grants WHERE user_id = $1\n        ORDER BY created_at DESC\n        ",
   "describe": {
     "columns": [
       {
@@ -137,6 +137,17 @@
       },
       {
         "ordinal": 12,
+        "name": "unattended",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "connector_grants",
+            "name": "unattended"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
         "name": "created_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -147,7 +158,7 @@
         }
       },
       {
-        "ordinal": 13,
+        "ordinal": 14,
         "name": "last_used_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -158,7 +169,7 @@
         }
       },
       {
-        "ordinal": 14,
+        "ordinal": 15,
         "name": "absolute_expires_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -189,8 +200,9 @@
       true,
       false,
       false,
+      false,
       false
     ]
   },
-  "hash": "22c916fcd831965117e66aee843e5ca4043bf0e3646210b3653bcd1fd83c6487"
+  "hash": "a7b05cc17b48c8e27a0e028aa4008520d93cdbd9792ce3999e7e8b7492e929c2"
 }
