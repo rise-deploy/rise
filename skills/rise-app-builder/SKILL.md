@@ -75,7 +75,7 @@ If your tools include Rise's MCP connector (tools such as `whoami`, `create_proj
 - Set random secrets with `generate_secret` and ask for user-held secrets with `request_secret`, so you never see their values. Don't put secrets in `set_env_var`.
 - `delete_project`, `delete_environment`, `request_secret`, `request_access` and `approve_cli_login` return a link, unless the user lets the connection do it unattended. Give it to the user verbatim, then poll `get_confirmation_status`.
 - If a tool is refused for lack of access, or the CLI sign-in limit can't deploy, ask with `request_access` and say why, rather than retrying or asking the user to reconnect.
-- To deploy, run `rise login --device` (with `--scope` as below) and pass its code to `approve_cli_login` instead of asking the user to approve on `/device`. If the tool says the connection may not sign in CLIs, fall back to the device flow below.
+- To deploy, run `rise login --device` (with `--scope` as below) and pass its code to `approve_cli_login` instead of asking the user to approve on `/device`. It only approves what `whoami` lists in `cli_login_permissions`. For a login beyond that, e.g. one with `secrets`, skip the tool and give the user the link `rise login` prints; if the tool already refused, that link still works for the same code.
 
 ### 0a. Otherwise get access with `rise login --device`; the user approves it
 
@@ -85,6 +85,8 @@ You act on Rise as the user, and only after they grant it on Rise's own web UI. 
 rise login --device --scope my-app/staging=deploy   # add --url https://<rise-host> if no profile or rise.toml target names one
 ```
 
+**Log in once.** Each login interrupts the user and replaces the previous one. Before you start, go through the whole task and list every permission it needs: reading a secret needs `secrets`, which no preset but `admin` has, and logs need `logs`, which `read` lacks. Combine them in one request, e.g. `--scope my-app=develop,secrets`. `rise login --help` lists what each preset and permission allows.
+
 Pick the scope from the task: the project from `rise.toml`, the environment from what the user asked for. Use the narrowest preset that does the job:
 
 | Task | `--scope` |
@@ -92,6 +94,7 @@ Pick the scope from the task: the project from `rise.toml`, the environment from
 | Inspect deployments, logs, env vars | `<project>=read` or `<project>/<env>=read` (`read` is view only; add `,logs` for logs) |
 | Ship a build to one environment | `<project>/<env>=deploy` |
 | …and change that environment's env vars | `<project>/<env>=develop` |
+| Read secret values (never protected ones) | add `,secrets` to one of the above |
 | Manage the project itself (environments, domains, service accounts) | `<project>=admin`, only when asked |
 | Create a project or team | `--full-access`, and tell the user why |
 
@@ -106,7 +109,7 @@ Wait for the command to print `✓ Login successful!` before continuing. It then
 - Never approve the page yourself, drive a browser to it, or ask the user for their password, session cookie, or token. Approval must come from the user.
 - `RISE_TOKEN`, `RISE_TOKEN_COMMAND` and `RISE_IDENTITY` are for CI. Don't set them to work around a missing login.
 - If it fails with "Login was denied", stop and ask the user how to proceed. If it fails with "expired or was already used", ask the user whether to start a new login.
-- If a later command fails with "This login's access does not cover …", ask the user before requesting more. Don't loop on new logins.
+- If a later command fails with "This login's access does not cover …", it names the missing permission. Check what else the rest of the task needs, then ask the user before one new login that has all of it.
 - The login replaces the stored token for that Rise URL, so the user's own CLI session on this machine becomes the one they approved.
 
 ### 1. Always use names, never UUIDs

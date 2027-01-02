@@ -701,6 +701,11 @@ async fn a_connector_asks_for_access_it_lacks(pool: PgPool) {
         json!("develop"),
         "{body}"
     );
+    assert_eq!(
+        body["result"]["structuredContent"]["cli_login_permissions"],
+        json!(["view", "logs", "operate", "deploy", "env-vars"]),
+        "{body}"
+    );
 }
 
 #[sqlx::test]
@@ -933,6 +938,12 @@ async fn a_connector_signs_in_a_cli_within_its_ceiling(pool: PgPool) {
             .contains("It asks for env-vars on 'demo', above this app's CLI limit ('deploy')"),
         "{body}"
     );
+    // The user can still approve that same code themselves.
+    let link = format!(
+        "https://rise.example.com/device?user_code={}",
+        too_much.user_code
+    );
+    assert!(body.to_string().contains(&link), "{body}");
 
     // The CLI asked for everything; it gets `deploy` on the grant's projects.
     let (_, _, view) = harness

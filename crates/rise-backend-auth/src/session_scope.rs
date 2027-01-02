@@ -79,6 +79,30 @@ impl Permission {
         Self::ALL.into_iter().find(|p| p.name() == name)
     }
 
+    /// What it allows, in a few words.
+    pub fn summary(self) -> &'static str {
+        match self {
+            Permission::View => "see everything but logs and secret values",
+            Permission::Logs => "read deployment logs",
+            Permission::Operate => "stop and roll back deployments",
+            Permission::Deploy => "deploy new code",
+            Permission::EnvVars => "set and delete variables, not read secret values",
+            Permission::Secrets => "read secret values, except protected ones",
+            Permission::Configure => "change environments, domains, extensions and app users",
+            Permission::ServiceAccounts => "manage service accounts",
+            Permission::ProjectAdmin => "rename, re-own or delete the project",
+        }
+    }
+
+    /// The permission to ask for to do `op`: the narrowest that allows it, or
+    /// `None` if no project permission does.
+    pub fn allowing(op: Operation) -> Option<Self> {
+        // `ALL` has `operate` before `deploy`, which covers it.
+        Self::ALL
+            .into_iter()
+            .find(|p| p.statements(false).iter().any(|s| s.matches(&op)))
+    }
+
     /// Whether an environment grant may carry this permission. The others
     /// reach beyond one environment (ADR-0006 §5).
     pub fn environment_allowed(self) -> bool {
@@ -852,6 +876,18 @@ mod tests {
     use super::*;
 
     const ORG: &str = "default";
+
+    #[test]
+    fn an_operation_names_the_narrowest_permission_for_it() {
+        let value = Operation::sub(Verb::Get, Kind::EnvironmentVariable, Subresource::Value);
+        assert_eq!(Permission::allowing(value), Some(Permission::Secrets));
+        let stop = Operation::new(Verb::Update, Kind::Deployment);
+        assert_eq!(Permission::allowing(stop), Some(Permission::Operate));
+        let deploy = Operation::new(Verb::Create, Kind::Deployment);
+        assert_eq!(Permission::allowing(deploy), Some(Permission::Deploy));
+        let create = Operation::new(Verb::Create, Kind::Project);
+        assert_eq!(Permission::allowing(create), None);
+    }
 
     fn grant(project: &str, environment: Option<&str>, preset: Preset) -> Grant {
         Grant {

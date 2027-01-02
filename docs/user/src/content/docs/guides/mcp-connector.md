@@ -125,7 +125,9 @@ To deploy, the agent signs in a CLI with your confirmation:
    server with `curl -fsSL https://<rise>/cli/install.sh | sh`.
 2. It runs `rise login --device --url <rise>` (optionally
    `--scope <project>=deploy`) and passes the printed code to
-   `approve_cli_login`.
+   `approve_cli_login`. If the login asks for more than your CLI limit, such as
+   reading secret values, the agent gives you the login's own link instead, and
+   you decide there.
 3. You open the confirmation page, check that the code matches the terminal,
    and confirm. Skipped if you allowed sign-ins without asking.
 4. The CLI is signed in with at most the access you allowed the connector to
