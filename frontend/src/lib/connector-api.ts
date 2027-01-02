@@ -28,12 +28,16 @@ export interface ConnectionRequest {
     grant_absolute_expiry_days: number;
 }
 
+/** What a connected app may do without a confirmation each time. */
+export type Unattended = 'cli-login' | 'delete';
+
 export interface ConnectionDecision {
     access: AccessRequest;
     /** The preset on projects the connector creates; absent, it may not create projects. */
     create_projects?: Preset;
     /** The most a CLI login it approves may hold (`full` or a preset); absent, none. */
     cli_login?: string;
+    unattended?: Unattended[];
 }
 
 /** A connected app on the profile page. */
@@ -43,6 +47,7 @@ export interface ConnectorGrant {
     access: AccessRequest;
     create_projects: string | null;
     cli_login: string | null;
+    unattended: Unattended[];
     created_at: string;
     last_used_at: string;
     expires_at: string;
@@ -87,7 +92,7 @@ export type ConnectorAction =
           claims: Record<string, string>;
           allowed_environments?: string[];
       }
-    | { kind: 'request_access'; grants?: Grant[]; cli_login?: string; reason: string }
+    | { kind: 'request_access'; grants?: Grant[]; cli_login?: string; unattended?: Unattended[]; reason: string }
     | {
           kind: 'update_service_account';
           project: string;
@@ -114,7 +119,13 @@ export interface ConnectorConfirmation {
         problem?: string;
     };
     /** What the app holds now, for `request_access`. */
-    current_access?: { access: AccessRequest; cli_login: string | null };
+    current_access?: {
+        access: AccessRequest;
+        cli_login: string | null;
+        unattended: Unattended[];
+        /** What it may do without asking once this is confirmed. */
+        unattended_after: Unattended[];
+    };
 }
 
 export interface ConfirmationResult {

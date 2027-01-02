@@ -47,7 +47,10 @@ claim) and lets you decide:
   and the most that CLI may hold. This is how an agent deploys, so pick a limit
   that deploys (`develop`, the default, `deploy`, `admin` or full access):
   `manage` and `read` don't. A sign-in asking for more than the limit is
-  refused.
+  refused. Tick **Don't ask me each time** to let the agent sign in a CLI, and
+  so deploy, on its own (up to `develop`; higher limits always ask).
+- **Delete without asking**: whether it may delete projects and environments
+  it manages without your confirmation.
 
 You don't have to get this right up front: when the agent needs more, it asks
 with `request_access`, saying why, and you confirm or deny on a Rise page.
@@ -98,6 +101,22 @@ and get the outcome when you're done; with others, the agent gives you the link
 and checks back with `get_confirmation_status`. Open it while signed in to
 Rise, check what it does, and confirm or deny. A page expires after 15 minutes.
 
+#### Working without confirmations
+
+To let an agent build and deploy without stopping, allow CLI sign-ins and
+deletes without asking, when you connect it or later: ask the agent to request
+it. Its access and CLI limit still apply, and disconnecting it still signs out
+its CLIs. Know what you accept:
+
+- Text the agent reads (a web page, an issue, a README) could trick it into
+  signing in someone else's CLI or deleting a project.
+- An agent that can deploy can read the project's secrets through the code it
+  deploys.
+
+So give such an agent only the projects it works on, not production ones.
+Secrets you enter, service accounts, more access, and CLI sign-ins with a
+`manage`, `admin` or full-access limit always need your confirmation.
+
 ## Deploying
 
 To deploy, the agent signs in a CLI with your confirmation:
@@ -106,9 +125,11 @@ To deploy, the agent signs in a CLI with your confirmation:
    server with `curl -fsSL https://<rise>/cli/install.sh | sh`.
 2. It runs `rise login --device --url <rise>` (optionally
    `--scope <project>=deploy`) and passes the printed code to
-   `approve_cli_login`.
+   `approve_cli_login`. If the login asks for more than your CLI limit, such as
+   reading secret values, the agent gives you the login's own link instead, and
+   you decide there.
 3. You open the confirmation page, check that the code matches the terminal,
-   and confirm.
+   and confirm. Skipped if you allowed sign-ins without asking.
 4. The CLI is signed in with at most the access you allowed the connector to
    approve, and the agent runs `rise deployment create <project>`.
 

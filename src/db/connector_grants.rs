@@ -21,6 +21,8 @@ pub struct ConnectorGrant {
     pub authorization_details: Option<serde_json::Value>,
     pub create_projects: Option<String>,
     pub cli_login: Option<String>,
+    /// Actions it may take without a confirmation, by name.
+    pub unattended: Vec<String>,
     pub created_at: DateTime<Utc>,
     pub last_used_at: DateTime<Utc>,
     pub absolute_expires_at: DateTime<Utc>,
@@ -39,6 +41,7 @@ pub struct NewConnectorGrant<'a> {
     pub authorization_details: Option<&'a serde_json::Value>,
     pub create_projects: Option<&'a str>,
     pub cli_login: Option<&'a str>,
+    pub unattended: &'a [String],
     pub absolute_expires_at: DateTime<Utc>,
 }
 
@@ -54,11 +57,12 @@ pub async fn create_with_refresh_token(
         r#"
         INSERT INTO connector_grants
             (user_id, subject, rise_uid, identity_uid, client_id, client_name, client_verified,
-             client_host, authorization_details, create_projects, cli_login, absolute_expires_at)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+             client_host, authorization_details, create_projects, cli_login, unattended,
+             absolute_expires_at)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
         RETURNING id, user_id, subject, rise_uid, identity_uid, client_id, client_name,
-                  client_verified, client_host, authorization_details, create_projects, cli_login, created_at,
-                  last_used_at, absolute_expires_at
+                  client_verified, client_host, authorization_details, create_projects, cli_login,
+                  unattended, created_at, last_used_at, absolute_expires_at
         "#,
         new.user_id,
         new.subject,
@@ -71,6 +75,7 @@ pub async fn create_with_refresh_token(
         new.authorization_details,
         new.create_projects,
         new.cli_login,
+        new.unattended,
         new.absolute_expires_at,
     )
     .fetch_one(&mut *tx)
@@ -92,8 +97,8 @@ pub async fn find(pool: &PgPool, id: Uuid) -> Result<Option<ConnectorGrant>> {
         ConnectorGrant,
         r#"
         SELECT id, user_id, subject, rise_uid, identity_uid, client_id, client_name,
-               client_verified, client_host, authorization_details, create_projects, cli_login, created_at,
-               last_used_at, absolute_expires_at
+               client_verified, client_host, authorization_details, create_projects, cli_login,
+               unattended, created_at, last_used_at, absolute_expires_at
         FROM connector_grants WHERE id = $1
         "#,
         id,
@@ -109,8 +114,8 @@ pub async fn list_for_user(pool: &PgPool, user_id: Uuid) -> Result<Vec<Connector
         ConnectorGrant,
         r#"
         SELECT id, user_id, subject, rise_uid, identity_uid, client_id, client_name,
-               client_verified, client_host, authorization_details, create_projects, cli_login, created_at,
-               last_used_at, absolute_expires_at
+               client_verified, client_host, authorization_details, create_projects, cli_login,
+               unattended, created_at, last_used_at, absolute_expires_at
         FROM connector_grants WHERE user_id = $1
         ORDER BY created_at DESC
         "#,
@@ -165,6 +170,35 @@ pub async fn set_cli_login(pool: &PgPool, id: Uuid, cli_login: Option<&str>) -> 
         "UPDATE connector_grants SET cli_login = $2 WHERE id = $1",
         id,
         cli_login,
+    )
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Let the grant take `added` actions without a confirmation, next to those it
+/// already may.
+pub async fn add_unattended(pool: &PgPool, id: Uuid, added: &[String]) -> Result<()> {
+    sqlx::query!(
+        r#"
+        UPDATE connector_grants
+        SET unattended = ARRAY(SELECT DISTINCT unnest(unattended || $2::TEXT[]) ORDER BY 1)
+        WHERE id = $1
+        "#,
+        id,
+        added,
+    )
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Make the grant ask again before the action `name`.
+pub async fn remove_unattended(pool: &PgPool, id: Uuid, name: &str) -> Result<()> {
+    sqlx::query!(
+        "UPDATE connector_grants SET unattended = array_remove(unattended, $2) WHERE id = $1",
+        id,
+        name,
     )
     .execute(pool)
     .await?;

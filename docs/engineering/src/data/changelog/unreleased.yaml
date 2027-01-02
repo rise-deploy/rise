@@ -30,7 +30,8 @@ changes:
       Rise can serve a remote MCP endpoint at `/mcp` and act as its OAuth 2.1
       authorization server, so users connect Claude Code or another MCP client
       to Rise and approve in the browser what the agent may do on their
-      behalf. It is off by default. It adds the `mcp` settings block, and a
+      behalf. Signing in CLIs and deleting projects wait for the user's
+      confirmation unless they let an app do it alone. It is off by default. It adds the `mcp` settings block, and a
       database migration adds the connector's tables. Scoped sessions gain an
       `operate` permission (stop and roll back deployments) and a `manage`
       preset; a rollback within a scoped session now needs

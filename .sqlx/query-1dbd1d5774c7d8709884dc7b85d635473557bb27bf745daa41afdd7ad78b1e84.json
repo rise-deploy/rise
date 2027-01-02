@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE connector_grants SET unattended = array_remove(unattended, $2) WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "1dbd1d5774c7d8709884dc7b85d635473557bb27bf745daa41afdd7ad78b1e84"
+}

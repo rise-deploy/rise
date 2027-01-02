@@ -3,6 +3,7 @@ import { Alert, Button, ConfirmDialog, Empty, Panel, PanelBody, PanelHead, Pill 
 import { errorText, isApiError } from '../lib/api-error';
 import { ConnectorGrant, listConnectorGrants, revokeConnectorGrant } from '../lib/connector-api';
 import { formatDate, formatRelativeTimeRounded } from '../lib/utils';
+import { describeUnattended } from './connect-confirm';
 import { describeAccess } from './device-access-editor';
 
 /** Apps connected to Rise through the MCP connector, each revocable (ADR-0007 §5). */
@@ -67,6 +68,7 @@ export function ConnectedApps() {
                                         {describeAccess(grant.access)}
                                         {grant.create_projects && ` · creates projects (${grant.create_projects})`}
                                         {grant.cli_login && ` · CLI logins (${grant.cli_login})`}
+                                        {grant.unattended.length > 0 && ` · without asking: ${describeUnattended(grant.unattended)}`}
                                     </div>
                                     <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
                                         Last used{' '}

@@ -33,7 +33,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use rise_backend_auth::session_scope::{
-    AccessRequest, Kind, Operation, SessionCeiling, Subresource, Target, Verb,
+    AccessRequest, Kind, Operation, Permission, SessionCeiling, Subresource, Target, Verb,
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -212,6 +212,9 @@ impl SessionScope {
             Some(environment) => format!("{project}/{environment}"),
             None => project.to_string(),
         };
+        let needs = Permission::allowing(op)
+            .map(|p| format!(" (permission `{}`)", p.name()))
+            .unwrap_or_default();
         if self.is_connector() {
             let remedy = if forbidden_to_connectors(op) {
                 "No connector may do this; use the Rise CLI."
@@ -222,13 +225,14 @@ impl SessionScope {
                 "Ask the user for it with the connector's `request_access` tool."
             };
             return ServerError::forbidden(format!(
-                "This connector's access does not cover {} on '{target}'. {remedy}",
+                "This connector's access does not cover {} on '{target}'{needs}. {remedy}",
                 describe(op)
             ));
         }
         ServerError::forbidden(format!(
-            "This login's access does not cover {} on '{target}'. Log in again with \
-             `rise login --scope` to request it.",
+            "This login's access does not cover {} on '{target}'{needs}. Log in again \
+             with a `rise login --scope` that has it, next to everything else you need: a new \
+             login replaces this one.",
             describe(op)
         ))
     }

@@ -13,6 +13,7 @@ use crate::server::connector::auth::ConnectorPrincipal;
 use crate::server::connector::dispatch::{project_path, query, segment, ApiError, Dispatcher};
 use crate::server::connector::oauth::grants::{access_of, expires_at};
 use crate::server::state::AppState;
+use rise_backend_auth::session_scope::{Permission, Preset};
 use rmcp::handler::server::common::{AsRequestContext, FromContextPart};
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::tool::IntoCallToolResult;
@@ -25,6 +26,23 @@ use rmcp::schemars::{self, JsonSchema};
 use rmcp::{tool, tool_handler, tool_router, ErrorData, ServerHandler};
 use serde::Deserialize;
 use serde_json::{json, Value};
+
+/// What a CLI login can ask for, so an agent picks it right the first time.
+fn cli_access_guide() -> String {
+    let permissions = Permission::ALL
+        .map(|p| format!("`{}` ({})", p.name(), p.summary()))
+        .join(", ");
+    let presets = Preset::ALL
+        .map(|preset| {
+            let names: Vec<&str> = preset.permissions().iter().map(|p| p.name()).collect();
+            format!("`{}` = {}", preset.name(), names.join(" + "))
+        })
+        .join("; ");
+    format!(
+        "Permissions: {permissions}. Presets: {presets}. `manage`, `admin`, `configure`, \
+         `service-accounts` and `project-admin` are for whole projects only."
+    )
+}
 
 /// What every client is told on connecting: what the connector is for, and
 /// how to deploy, which it can't, with the CLI matching this server.
@@ -39,10 +57,17 @@ fn instructions(public_url: &str) -> String {
          project's `rise.toml` is). If `rise` is not installed, install the version \
          matching this server with `curl -fsSL {public_url}/cli/install.sh | sh` (or \
          `mise use -g github:rise-deploy/rise@v{version}`), then sign it in with \
-         `rise login --device --url {public_url}` and \
-         `approve_cli_login`. Refer to everything by name. A refusal saying the \
+         `rise login --device --url {public_url} --scope <project>[/<environment>]=<access>` \
+         and `approve_cli_login`. Each login interrupts the user and replaces the previous \
+         one, so first work out everything the task needs, then log in once: `<access>` is a \
+         preset, permissions, or both, comma-separated, e.g. `my-app=develop,secrets`, and \
+         `--scope` repeats for more targets. {access} Ask for no more than the task needs. \
+         Compare it with `cli_login_permissions` from `whoami`: for a login beyond those, \
+         skip `approve_cli_login` and give the user the link `rise login` prints, where they \
+         can approve any access. Refer to everything by name. A refusal saying the \
          connector's access does not cover something means the user did not grant it: \
-         ask them for it with `request_access`, saying why, rather than retrying."
+         ask them for it with `request_access`, saying why, rather than retrying.",
+        access = cli_access_guide(),
     )
 }
 
@@ -162,6 +187,16 @@ impl RiseMcp {
         let me = self.dispatcher.get(&principal, "/users/me").await?;
         let grant = &principal.0.grant;
         let access = access_of(grant)?;
+        // What a CLI it signs in may hold; `null` when that is everything.
+        let cli_login_permissions = match grant.cli_login.as_deref() {
+            Some("full") => None,
+            limit => Some(
+                limit
+                    .and_then(Preset::from_name)
+                    .map(Preset::permissions)
+                    .unwrap_or_default(),
+            ),
+        };
         Ok(Structured(json!({
             "email": me.get("email"),
             "access": access,
@@ -170,6 +205,8 @@ impl RiseMcp {
             "created_projects_preset": grant.create_projects,
             "may_approve_cli_logins": grant.cli_login.is_some(),
             "cli_login_limit": grant.cli_login,
+            "cli_login_permissions": cli_login_permissions,
+            "unattended": grant.unattended,
             "connection_expires_at": expires_at(grant, &self.state.mcp_settings),
         })))
     }
@@ -394,5 +431,8 @@ mod tests {
         assert!(text.contains(&format!("github:rise-deploy/rise@v{version}")));
         assert!(text.contains("--url https://rise.example.com"));
         assert!(text.contains("curl -fsSL https://rise.example.com/cli/install.sh | sh"));
+        // What a login can ask for, `secrets` being in no preset but `admin`.
+        assert!(text.contains("`develop` = view + logs + operate + deploy + env-vars;"));
+        assert!(text.contains("`secrets` (read secret values, except protected ones)"));
     }
 }

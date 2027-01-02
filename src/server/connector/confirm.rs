@@ -9,11 +9,14 @@
 //! in to Rise as the grant's own user, sees what the action does, and
 //! confirms or denies. Only then does Rise carry it out, through the typed
 //! API as the connector, so the grant's ceiling still bounds it.
+//!
+//! The user may let a grant take some of these actions ([`Unattended`])
+//! without asking each time (§7.1).
 
 use std::collections::BTreeMap;
 
 use crate::db::connector_confirmations::{self, Confirmation, ConfirmationStatus};
-use crate::db::connector_grants;
+use crate::db::connector_grants::{self, ConnectorGrant};
 use crate::server::auth::context::{AuthContext, SessionDetails};
 use crate::server::auth::device::DeviceFlow;
 use crate::server::auth::session_scope::compile_grant;
@@ -30,12 +33,144 @@ use axum::http::{Method, StatusCode};
 use axum::{Extension, Json};
 use chrono::{DateTime, Utc};
 use rise_backend_auth::session_scope::{AccessRequest, Grant, Permission};
+use rmcp::schemars::{self, JsonSchema};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
 /// How long a confirmation link stays open.
 const CONFIRMATION_TTL: chrono::Duration = chrono::Duration::minutes(15);
+
+/// What a user may let a connector do without confirming each time. The other
+/// actions always wait for them: entering a secret needs their input, a service
+/// account outlives the connection, and a connector must not widen itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum Unattended {
+    /// Sign in a Rise CLI, and so deploy.
+    CliLogin,
+    /// Delete projects and environments.
+    Delete,
+}
+
+impl Unattended {
+    fn name(self) -> &'static str {
+        match self {
+            Self::CliLogin => "cli-login",
+            Self::Delete => "delete",
+        }
+    }
+}
+
+/// The names a grant stores for `allowed`.
+pub(crate) fn unattended_names(allowed: &[Unattended]) -> Vec<String> {
+    allowed.iter().map(|u| u.name().to_string()).collect()
+}
+
+/// Whether CLI logins under `limit` may go unconfirmed. Not with full access,
+/// nor where the CLI could create service accounts or delete the project: a
+/// CLI session is no connector session, so nothing would ask for those.
+fn may_sign_in_unattended(limit: CliLoginCeiling) -> bool {
+    match limit {
+        CliLoginCeiling::Full => false,
+        CliLoginCeiling::Preset(preset) => {
+            let permissions = preset.permissions();
+            !permissions.contains(&Permission::ServiceAccounts)
+                && !permissions.contains(&Permission::ProjectAdmin)
+        }
+    }
+}
+
+/// Refuse letting a connector sign in CLIs alone when it may not sign in any,
+/// or with more than [`may_sign_in_unattended`] allows.
+pub(crate) fn check_unattended(
+    unattended: &[Unattended],
+    cli_login: Option<CliLoginCeiling>,
+) -> Result<(), ServerError> {
+    if !unattended.contains(&Unattended::CliLogin) {
+        return Ok(());
+    }
+    match cli_login {
+        Some(limit) if may_sign_in_unattended(limit) => Ok(()),
+        Some(limit) => Err(ServerError::bad_request(format!(
+            "CLI sign-ins with a '{limit}' limit always need a confirmation: use `read`, \
+             `deploy` or `develop` to sign in without asking"
+        ))),
+        None => Err(ServerError::bad_request(
+            "Signing in CLIs without asking needs a CLI sign-in limit",
+        )),
+    }
+}
+
+/// What `grant` may do unattended once a `request_access` for `cli_login` and
+/// `added` is confirmed. A limit too high for unattended sign-ins ends them for
+/// good: lowering it later must not bring them back unannounced.
+fn unattended_after(
+    grant: &ConnectorGrant,
+    cli_login: Option<&str>,
+    added: &[Unattended],
+) -> Vec<String> {
+    let mut after = grant.unattended.clone();
+    after.extend(unattended_names(added));
+    after.sort();
+    after.dedup();
+    if cli_login.is_some_and(|limit| !limit_allows_unattended(limit)) {
+        after.retain(|name| name != Unattended::CliLogin.name());
+    }
+    after
+}
+
+fn limit_allows_unattended(limit: &str) -> bool {
+    CliLoginCeiling::try_from(limit.to_string()).is_ok_and(may_sign_in_unattended)
+}
+
+/// Whether the grant's user let it take `action` without confirming.
+pub(crate) fn runs_unattended(grant: &ConnectorGrant, action: &Action) -> bool {
+    let kind = match action {
+        Action::CliLogin { .. }
+            if grant
+                .cli_login
+                .as_deref()
+                .is_some_and(limit_allows_unattended) =>
+        {
+            Unattended::CliLogin
+        }
+        Action::DeleteProject { .. } | Action::DeleteEnvironment { .. } => Unattended::Delete,
+        _ => return false,
+    };
+    grant.unattended.iter().any(|name| name == kind.name())
+}
+
+/// Carry out an action [`runs_unattended`] allows.
+pub(crate) async fn run_unattended(
+    state: &AppState,
+    principal: &ConnectorPrincipal,
+    action: &Action,
+) -> Result<String, String> {
+    let live = &principal.0;
+    let result = match action {
+        Action::CliLogin { user_code } => async {
+            let flow = DeviceFlow::new(state);
+            let device = flow.lookup(None, None, user_code).await?;
+            let access = cli_login_access(principal, device.requested_access)
+                .map_err(ServerError::bad_request)?;
+            let details = compile_grant(state, &live.user, &access).await?;
+            flow.approve_unattended(live, user_code, details).await
+        }
+        .await
+        .map(|()| "The CLI is signed in".to_string())
+        .map_err(|e: ServerError| e.message),
+        other => execute(state, principal, other, None).await,
+    };
+    tracing::info!(
+        user = %live.user.email,
+        grant = %live.grant.id,
+        ?action,
+        ok = result.is_ok(),
+        "Connector action taken without confirmation"
+    );
+    result
+}
 
 /// An action awaiting the user's confirmation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -75,6 +210,9 @@ pub enum Action {
         grants: Vec<Grant>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cli_login: Option<String>,
+        /// Actions to take without a confirmation from now on.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        unattended: Vec<Unattended>,
         reason: String,
     },
     /// Change who a service account trusts; `None` keeps a field.
@@ -125,7 +263,10 @@ impl Action {
                 "Confirm in Rise to let CI tokens from {issuer_url} deploy the project {project}"
             ),
             Action::RequestAccess {
-                grants, cli_login, ..
+                grants,
+                cli_login,
+                unattended,
+                ..
             } => {
                 let mut asks: Vec<String> = grants
                     .iter()
@@ -142,6 +283,13 @@ impl Action {
                 if let Some(limit) = cli_login {
                     asks.push(format!("CLI sign-ins up to {limit}"));
                 }
+                asks.extend(unattended.iter().map(|u| {
+                    match u {
+                        Unattended::CliLogin => "signing in the CLI without asking",
+                        Unattended::Delete => "deleting without asking",
+                    }
+                    .to_string()
+                }));
                 format!(
                     "Confirm in Rise to give this app more access: {}",
                     asks.join("; ")
@@ -264,6 +412,10 @@ pub struct ConfirmationView {
 pub struct CurrentAccessView {
     pub access: AccessRequest,
     pub cli_login: Option<String>,
+    pub unattended: Vec<String>,
+    /// What it may do without asking once the user confirms, on everything it
+    /// then reaches.
+    pub unattended_after: Vec<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -430,9 +582,15 @@ pub async fn lookup(
     };
     let grant = &principal.0.grant;
     let current_access = match &action {
-        Action::RequestAccess { .. } => Some(CurrentAccessView {
+        Action::RequestAccess {
+            cli_login,
+            unattended,
+            ..
+        } => Some(CurrentAccessView {
+            unattended_after: unattended_after(grant, cli_login.as_deref(), unattended),
             access: access_of(grant)?,
             cli_login: grant.cli_login.clone(),
+            unattended: grant.unattended.clone(),
         }),
         _ => None,
     };
@@ -511,8 +669,14 @@ pub async fn confirm(
             .map(|()| "The CLI is signed in".to_string())
             .map_err(|e| e.message),
         Action::RequestAccess {
-            grants, cli_login, ..
-        } => widen(&state, user, &principal, grants, cli_login.as_deref()).await,
+            grants,
+            cli_login,
+            unattended,
+            ..
+        } => {
+            let cli_login = cli_login.as_deref();
+            widen(&state, user, &principal, grants, cli_login, unattended).await
+        }
         other => execute(&state, &principal, other, value.as_deref()).await,
     };
     let (status, outcome) = match &result {
@@ -547,10 +711,11 @@ pub(crate) async fn check_access_request(
     principal: &ConnectorPrincipal,
     grants: &[Grant],
     cli_login: Option<&str>,
+    unattended: &[Unattended],
 ) -> Result<(), ServerError> {
-    if grants.is_empty() && cli_login.is_none() {
+    if grants.is_empty() && cli_login.is_none() && unattended.is_empty() {
         return Err(ServerError::bad_request(
-            "Ask for at least one project grant or a CLI sign-in limit",
+            "Ask for at least one project grant, a CLI sign-in limit or an unattended action",
         ));
     }
     if !grants.is_empty() {
@@ -578,10 +743,13 @@ pub(crate) async fn check_access_request(
         )
         .await?;
     }
-    if let Some(limit) = cli_login {
-        CliLoginCeiling::try_from(limit.to_string()).map_err(ServerError::bad_request)?;
-    }
-    Ok(())
+    let limit = cli_login
+        .map(str::to_string)
+        .or_else(|| principal.0.grant.cli_login.clone())
+        .map(CliLoginCeiling::try_from)
+        .transpose()
+        .map_err(ServerError::bad_request)?;
+    check_unattended(unattended, limit)
 }
 
 /// Widen the connector's grant with a confirmed `request_access`.
@@ -591,9 +759,10 @@ async fn widen(
     principal: &ConnectorPrincipal,
     grants: &[Grant],
     cli_login: Option<&str>,
+    unattended: &[Unattended],
 ) -> Result<String, String> {
     let id = principal.0.grant.id;
-    check_access_request(state, user, principal, grants, cli_login)
+    check_access_request(state, user, principal, grants, cli_login, unattended)
         .await
         .map_err(|e| e.message)?;
     let failed = |e: anyhow::Error| {
@@ -616,7 +785,18 @@ async fn widen(
             .map_err(failed)?;
     }
     if let Some(limit) = cli_login {
+        if !limit_allows_unattended(limit) {
+            // First, so a failure in between never leaves the higher limit unattended.
+            connector_grants::remove_unattended(&state.db_pool, id, Unattended::CliLogin.name())
+                .await
+                .map_err(failed)?;
+        }
         connector_grants::set_cli_login(&state.db_pool, id, Some(limit))
+            .await
+            .map_err(failed)?;
+    }
+    if !unattended.is_empty() {
+        connector_grants::add_unattended(&state.db_pool, id, &unattended_names(unattended))
             .await
             .map_err(failed)?;
     }

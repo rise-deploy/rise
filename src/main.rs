@@ -239,10 +239,29 @@ enum Commands {
         #[arg(long, conflicts_with = "browser")]
         device: bool,
         /// Restrict the session to a project or environment:
-        /// `<project>[/<environment>]=<preset|permission>[,...]`. Presets: read,
-        /// deploy, develop, manage, admin. Repeatable. With --device this is a request
-        /// the approver may change.
-        #[arg(long = "scope", value_name = "TARGET=ACCESS")]
+        /// `<project>[/<environment>]=<preset|permission>[,...]`, e.g.
+        /// `my-app=develop,secrets`. Repeatable. With --device this is a request
+        /// the approver may change. A new login replaces the previous one, so ask
+        /// for everything you need at once.
+        ///
+        /// Presets:
+        ///   read     view
+        ///   deploy   view, logs, operate, deploy
+        ///   develop  view, logs, operate, deploy, env-vars
+        ///   manage   everything but deploy and secrets (whole project only)
+        ///   admin    everything (whole project only)
+        ///
+        /// Permissions:
+        ///   view              see everything but logs and secret values
+        ///   logs              read deployment logs
+        ///   operate           stop and roll back deployments
+        ///   deploy            deploy new code
+        ///   env-vars          set and delete variables, not read secret values
+        ///   secrets           read secret values, except protected ones
+        ///   configure         environments, domains, extensions, app users
+        ///   service-accounts  manage service accounts
+        ///   project-admin     rename, re-own or delete the project
+        #[arg(long = "scope", value_name = "TARGET=ACCESS", verbatim_doc_comment)]
         scopes: Vec<String>,
         /// Ask for full access explicitly (the default without --scope)
         #[arg(long, conflicts_with = "scopes")]

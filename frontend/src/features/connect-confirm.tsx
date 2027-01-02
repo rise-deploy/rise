@@ -6,6 +6,7 @@ import {
     confirmAction,
     ConnectorAction,
     ConnectorConfirmation,
+    Unattended,
     denyAction,
     getConfirmation,
 } from '../lib/connector-api';
@@ -41,6 +42,16 @@ function cliLimitLabel(limit: string): string {
 /** Just its name, e.g. `Develop`. */
 function cliLimitName(limit: string): string {
     return cliLimitLabel(limit).split(' — ')[0];
+}
+
+const UNATTENDED_LABELS: Record<Unattended, string> = {
+    'cli-login': 'CLI sign-ins',
+    delete: 'deletes',
+};
+
+/** What an app may do without asking, e.g. `CLI sign-ins, deletes`. */
+export function describeUnattended(unattended: Unattended[]): string {
+    return unattended.map((u) => UNATTENDED_LABELS[u] ?? u).join(', ');
 }
 
 /** Confirm or deny an action a connected app asked for (ADR-0007 §7–§9). */
@@ -116,6 +127,7 @@ export function ConfirmConnectorAction({ confirmationId }: { confirmationId: str
             {phase.kind === 'confirm' && (() => {
                 const { confirmation } = phase;
                 const action = confirmation.action;
+                const current = confirmation.current_access;
                 const problem = blocker(confirmation);
                 const destructive = action.kind === 'delete_project' || action.kind === 'delete_environment';
                 return (
@@ -197,19 +209,18 @@ export function ConfirmConnectorAction({ confirmationId }: { confirmationId: str
                                                     {describeAccess({ kind: 'restricted', grants: action.grants })}
                                                 </KVRow>
                                             )}
-                                            {action.cli_login && (
+                                            {(action.cli_login || action.unattended?.includes('cli-login')) && (
                                                 <KVRow k="CLI access">
-                                                    {cliLimitName(action.cli_login)}
-                                                    {confirmation.current_access && (
+                                                    {cliLimitName(action.cli_login ?? current?.cli_login ?? 'none')}
+                                                    {action.cli_login && current && (
                                                         <span style={{ color: 'var(--text-soft)' }}>
-                                                            {' '}(now{' '}
-                                                            {confirmation.current_access.cli_login
-                                                                ? cliLimitName(confirmation.current_access.cli_login)
-                                                                : 'none'}
-                                                            )
+                                                            {' '}(now {current.cli_login ? cliLimitName(current.cli_login) : 'none'})
                                                         </span>
                                                     )}
                                                 </KVRow>
+                                            )}
+                                            {current && current.unattended_after.length > 0 && (
+                                                <KVRow k="Without asking">{describeUnattended(current.unattended_after)}</KVRow>
                                             )}
                                             {confirmation.current_access && (
                                                 <KVRow k="Has now">
@@ -219,6 +230,13 @@ export function ConfirmConnectorAction({ confirmationId }: { confirmationId: str
                                         </KV>
                                         <Alert tone="warn" icon="info">
                                             Only confirm if you asked it to do something that needs this.
+                                            {current?.unattended_after.includes('cli-login') &&
+                                                ' It can deploy on its own, but a malicious prompt could sign in someone else.'}
+                                            {current?.unattended_after.includes('delete') &&
+                                                " It can delete projects it manages without asking. Deletes can't be undone."}
+                                            {current?.unattended.includes('cli-login') &&
+                                                !current.unattended_after.includes('cli-login') &&
+                                                ' It will ask you before each CLI sign-in again.'}
                                         </Alert>
                                     </>
                                 )}
