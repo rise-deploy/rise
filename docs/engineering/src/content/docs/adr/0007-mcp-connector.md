@@ -221,7 +221,9 @@ from the token, which is why growth is possible (§6).
 Consent is made up front, before the user knows what the agent will need.
 When a tool is refused for lack of access, the agent asks for the rest with
 `request_access`: grants on projects or environments, a higher `cli_login`
-limit, actions to take unattended (§7.1), and a reason. It is a §7-style confirmation. The page shows the
+limit, actions to take unattended (§7.1), and a reason. The page also shows
+what the grant may do unattended afterwards, since that covers the new access
+too. It is a §7-style confirmation. The page shows the
 reason as the agent's own claim, next to what the grant holds now. On
 confirm, Rise checks the request again against the user's live access,
 appends the grants to the ceiling (as §4.1 does), sets `cli_login` and adds
@@ -426,7 +428,10 @@ The grant's ceiling and the `cli_login` limit still apply, revoking the grant
 still ends the CLI sessions it approved, and each action is logged. These
 always ask:
 
-- **CLI logins under a `full` limit**, which would include admin rights.
+- **CLI logins under a `manage`, `admin` or `full` limit.** A CLI session
+  isn't a connector session, so such a CLI could create service accounts or
+  delete projects unasked. Raising the limit to one of these drops `cli-login`
+  from the grant; lowering it again does not bring it back.
 - **Entering a secret**, which needs the user's input.
 - **Service accounts**: their trust outlives the grant, so revoking the
   connector would not undo it.
@@ -605,7 +610,7 @@ without exposing a credential.
 
 **Auto-approving CLI logins by default.** A prompt injection could turn the
 connector into a way to give an attacker's CLI a session. The user has to opt
-in, and never for full access (§7.1).
+in, and only under the lower limits (§7.1).
 
 **Stop and rollback under `deploy`.** No new permission is needed, since the
 typed API already treats a rollback as a create. But a connector that should

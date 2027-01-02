@@ -48,7 +48,7 @@ claim) and lets you decide:
   that deploys (`develop`, the default, `deploy`, `admin` or full access):
   `manage` and `read` don't. A sign-in asking for more than the limit is
   refused. Tick **Don't ask me each time** to let the agent sign in a CLI, and
-  so deploy, on its own.
+  so deploy, on its own (up to `develop`; higher limits always ask).
 - **Delete without asking**: whether it may delete projects and environments
   it manages without your confirmation.
 
@@ -114,8 +114,8 @@ its CLIs. Know what you accept:
   deploys.
 
 So give such an agent only the projects it works on, not production ones.
-Secrets you enter, service accounts, more access, and CLI sign-ins with full
-access always need your confirmation.
+Secrets you enter, service accounts, more access, and CLI sign-ins with a
+`manage`, `admin` or full-access limit always need your confirmation.
 
 ## Deploying
 

@@ -67,9 +67,22 @@ pub(crate) fn unattended_names(allowed: &[Unattended]) -> Vec<String> {
     allowed.iter().map(|u| u.name().to_string()).collect()
 }
 
+/// Whether CLI logins under `limit` may go unconfirmed. Not with full access,
+/// nor where the CLI could create service accounts or delete the project: a
+/// CLI session is no connector session, so nothing would ask for those.
+fn may_sign_in_unattended(limit: CliLoginCeiling) -> bool {
+    match limit {
+        CliLoginCeiling::Full => false,
+        CliLoginCeiling::Preset(preset) => {
+            let permissions = preset.permissions();
+            !permissions.contains(&Permission::ServiceAccounts)
+                && !permissions.contains(&Permission::ProjectAdmin)
+        }
+    }
+}
+
 /// Refuse letting a connector sign in CLIs alone when it may not sign in any,
-/// or with full access: that would hand over everything the user can do, admin
-/// rights included, on the model's word.
+/// or with more than [`may_sign_in_unattended`] allows.
 pub(crate) fn check_unattended(
     unattended: &[Unattended],
     cli_login: Option<CliLoginCeiling>,
@@ -78,21 +91,48 @@ pub(crate) fn check_unattended(
         return Ok(());
     }
     match cli_login {
-        Some(CliLoginCeiling::Preset(_)) => Ok(()),
-        Some(CliLoginCeiling::Full) => Err(ServerError::bad_request(
-            "CLI sign-ins with full access always need a confirmation: choose a lower limit",
-        )),
+        Some(limit) if may_sign_in_unattended(limit) => Ok(()),
+        Some(limit) => Err(ServerError::bad_request(format!(
+            "CLI sign-ins with a '{limit}' limit always need a confirmation: use `read`, \
+             `deploy` or `develop` to sign in without asking"
+        ))),
         None => Err(ServerError::bad_request(
             "Signing in CLIs without asking needs a CLI sign-in limit",
         )),
     }
 }
 
+/// What `grant` may do unattended once a `request_access` for `cli_login` and
+/// `added` is confirmed. A limit too high for unattended sign-ins ends them for
+/// good: lowering it later must not bring them back unannounced.
+fn unattended_after(
+    grant: &ConnectorGrant,
+    cli_login: Option<&str>,
+    added: &[Unattended],
+) -> Vec<String> {
+    let mut after = grant.unattended.clone();
+    after.extend(unattended_names(added));
+    after.sort();
+    after.dedup();
+    if cli_login.is_some_and(|limit| !limit_allows_unattended(limit)) {
+        after.retain(|name| name != Unattended::CliLogin.name());
+    }
+    after
+}
+
+fn limit_allows_unattended(limit: &str) -> bool {
+    CliLoginCeiling::try_from(limit.to_string()).is_ok_and(may_sign_in_unattended)
+}
+
 /// Whether the grant's user let it take `action` without confirming.
 pub(crate) fn runs_unattended(grant: &ConnectorGrant, action: &Action) -> bool {
     let kind = match action {
-        // The limit may have been raised to full access since.
-        Action::CliLogin { .. } if grant.cli_login.as_deref() != Some("full") => {
+        Action::CliLogin { .. }
+            if grant
+                .cli_login
+                .as_deref()
+                .is_some_and(limit_allows_unattended) =>
+        {
             Unattended::CliLogin
         }
         Action::DeleteProject { .. } | Action::DeleteEnvironment { .. } => Unattended::Delete,
@@ -373,6 +413,9 @@ pub struct CurrentAccessView {
     pub access: AccessRequest,
     pub cli_login: Option<String>,
     pub unattended: Vec<String>,
+    /// What it may do without asking once the user confirms, on everything it
+    /// then reaches.
+    pub unattended_after: Vec<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -539,7 +582,12 @@ pub async fn lookup(
     };
     let grant = &principal.0.grant;
     let current_access = match &action {
-        Action::RequestAccess { .. } => Some(CurrentAccessView {
+        Action::RequestAccess {
+            cli_login,
+            unattended,
+            ..
+        } => Some(CurrentAccessView {
+            unattended_after: unattended_after(grant, cli_login.as_deref(), unattended),
             access: access_of(grant)?,
             cli_login: grant.cli_login.clone(),
             unattended: grant.unattended.clone(),
@@ -737,6 +785,12 @@ async fn widen(
             .map_err(failed)?;
     }
     if let Some(limit) = cli_login {
+        if !limit_allows_unattended(limit) {
+            // First, so a failure in between never leaves the higher limit unattended.
+            connector_grants::remove_unattended(&state.db_pool, id, Unattended::CliLogin.name())
+                .await
+                .map_err(failed)?;
+        }
         connector_grants::set_cli_login(&state.db_pool, id, Some(limit))
             .await
             .map_err(failed)?;

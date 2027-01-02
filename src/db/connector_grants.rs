@@ -193,6 +193,18 @@ pub async fn add_unattended(pool: &PgPool, id: Uuid, added: &[String]) -> Result
     Ok(())
 }
 
+/// Make the grant ask again before the action `name`.
+pub async fn remove_unattended(pool: &PgPool, id: Uuid, name: &str) -> Result<()> {
+    sqlx::query!(
+        "UPDATE connector_grants SET unattended = array_remove(unattended, $2) WHERE id = $1",
+        id,
+        name,
+    )
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
 /// The grant a refresh token belongs to, rotated or not.
 pub async fn find_by_refresh_token(pool: &PgPool, token_hash: &[u8]) -> Result<Option<Uuid>> {
     let grant_id = sqlx::query_scalar!(

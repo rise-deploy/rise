@@ -32,6 +32,10 @@ export const CLI_LOGIN_CEILINGS: { value: string; label: string }[] = [
     { value: 'full', label: 'Full access — everything you can do' },
 ];
 
+/** Limits a CLI may be signed in under without asking: none that can create
+ * service accounts or delete projects. The server enforces it. */
+const UNATTENDED_CLI_CEILINGS = ['read', 'deploy', 'develop'];
+
 /** A connector never deploys or reads values: drop what it asked for of those. */
 function connectorRows(rows: GrantRow[]): GrantRow[] {
     return rows.map((row) => ({
@@ -80,8 +84,8 @@ export function Connect() {
     const [cliCeiling, setCliCeiling] = useState('develop');
     const [cliAlone, setCliAlone] = useState(false);
     const [deleteAlone, setDeleteAlone] = useState(false);
-    // Full-access sign-ins always ask.
-    const cliUnattended = cliLogin && cliAlone && cliCeiling !== 'full';
+    const cliMayGoUnasked = UNATTENDED_CLI_CEILINGS.includes(cliCeiling);
+    const cliUnattended = cliLogin && cliAlone && cliMayGoUnasked;
 
     const lookup = useCallback(async (id: string) => {
         try {
@@ -210,7 +214,7 @@ export function Connect() {
                                         <div className="note">
                                             The most a CLI can do.
                                         </div>
-                                        {cliCeiling === 'full' ? (
+                                        {!cliMayGoUnasked ? (
                                             <div className="note">You approve each sign-in.</div>
                                         ) : (
                                             <label className="r-check">

@@ -119,7 +119,13 @@ export interface ConnectorConfirmation {
         problem?: string;
     };
     /** What the app holds now, for `request_access`. */
-    current_access?: { access: AccessRequest; cli_login: string | null; unattended: Unattended[] };
+    current_access?: {
+        access: AccessRequest;
+        cli_login: string | null;
+        unattended: Unattended[];
+        /** What it may do without asking once this is confirmed. */
+        unattended_after: Unattended[];
+    };
 }
 
 export interface ConfirmationResult {

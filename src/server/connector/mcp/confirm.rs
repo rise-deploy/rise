@@ -16,7 +16,7 @@ use crate::server::connector::auth::ConnectorPrincipal;
 use crate::server::connector::confirm::{self, Action, Unattended};
 use crate::server::connector::dispatch::{project_path, segment, ApiError};
 use axum::http::StatusCode;
-use rise_backend_auth::session_scope::Grant;
+use rise_backend_auth::session_scope::{AccessRequest, Grant};
 use rmcp::handler::server::tool::{InputResponses, IntoCallToolResult, RequestState};
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{
@@ -96,7 +96,8 @@ pub struct RequestAccessArgs {
     #[serde(default)]
     pub cli_login: Option<String>,
     /// Actions to take without the user confirming each one: `cli-login`
-    /// (sign in a CLI, to deploy on your own; needs a limit below `full`) and
+    /// (sign in a CLI, to deploy on your own; needs a `read`, `deploy` or
+    /// `develop` limit) and
     /// `delete` (projects and environments). Ask only when the user wants you
     /// to work unattended.
     #[serde(default)]
@@ -400,8 +401,15 @@ impl RiseMcp {
             let device = DeviceFlow::new(&self.state)
                 .lookup(None, None, &args.user_code)
                 .await?;
+            // An unscoped login needs a scope, as the problem says. One that asks
+            // for more than the limit is the user's to approve.
+            let needs_scope = device.requested_access == AccessRequest::Full
+                && principal.0.grant.cli_login.is_some();
             // Refuse a login the user couldn't confirm before asking them.
             confirm::cli_login_access(&principal, device.requested_access).map_err(|problem| {
+                if needs_scope {
+                    return ApiError::new(StatusCode::FORBIDDEN, problem);
+                }
                 ApiError::new(
                     StatusCode::FORBIDDEN,
                     format!(
